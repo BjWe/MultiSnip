@@ -1,0 +1,44 @@
+name: Winget
+
+# Reicht jede neue Version beim Windows Package Manager ein: die Action baut
+# die Manifeste aus der vorigen Version und stellt einen Pull Request gegen
+# microsoft/winget-pkgs.
+#
+# Voraussetzungen, beides einmalig:
+#   * ein Fork von microsoft/winget-pkgs unter BjWe,
+#   * das Repository-Secret WINGET_TOKEN mit einem klassischen Token (Scopes
+#     public_repo und workflow; feingranulare Token kann die Action nicht).
+#
+# Die allererste Fassung eines Pakets kann die Action nicht anlegen - sie
+# braucht eine bereits vorhandene Version als Vorlage. Dafuer gibt es
+# winget\build-winget.ps1 und winget\manifests\.
+
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag, dessen Release eingereicht wird (z. B. v1.1.4)'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Pull Request bei winget-pkgs stellen
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: BjWe.MultiSnip
+          # Nur die MSIs. Im Release liegen auch die portablen EXEs, und der
+          # vorgegebene Ausdruck der Action fischt .exe mit auf.
+          installers-regex: '\.msi$'
+          # Bei workflow_dispatch steht in github.ref_name der Branch, nicht
+          # der Tag - darum hier ausdruecklich.
+          release-tag: ${{ github.event.inputs.tag || github.event.release.tag_name }}
+          max-versions-to-keep: 5
+          token: ${{ secrets.WINGET_TOKEN }}

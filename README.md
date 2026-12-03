@@ -28,6 +28,15 @@ choco install multisnip
 
 Das Paket lädt das passende MSI aus dem GitHub-Release und prüft dessen SHA256-Summe.
 
+Über [winget](https://learn.microsoft.com/windows/package-manager/) ebenso, sobald das Paket in
+`microsoft/winget-pkgs` aufgenommen ist:
+
+```bash
+winget install BjWe.MultiSnip
+```
+
+Auch dieses Paket holt nur das MSI aus dem Release und prüft die Summe.
+
 Vorausgesetzt wird Windows 10 ab Version 1809 (Build 17763); die Texterkennung braucht
 zusätzlich ein Windows-Sprachpaket mit OCR. Die Pakete sind nicht signiert, darum zeigt Windows
 beim ersten Start gegebenenfalls einen SmartScreen-Hinweis.
@@ -90,12 +99,40 @@ MultiSnip vorher per MSI von Hand installiert hat, bekommt den nicht: `choco uni
 **meldet trotzdem Erfolg**. In dem Fall die Handinstallation vorher über „Apps & Features“
 entfernen und danach per `choco install` installieren.
 
+### Winget-Paket
+
+Für jede neue Version stellt [.github/workflows/winget.yml](.github/workflows/winget.yml) von
+selbst einen Pull Request gegen `microsoft/winget-pkgs`. Einmalig gebraucht werden dafür ein Fork
+von `microsoft/winget-pkgs` unter demselben Konto und ein Repository-Secret `WINGET_TOKEN` mit
+einem klassischen Token (Scopes `public_repo` und `workflow`; feingranulare Token kann die Action
+nicht). Eingereicht wird nur `*.msi` – die portablen EXEs im Release sind keine Installer, und der
+vorgegebene Suchausdruck der Action würde sie mitnehmen.
+
+Die Action baut die Manifeste aus der vorigen Version, sie greift also erst ab der zweiten. Die
+erste Fassung eines Pakets muss von Hand eingereicht werden, dafür gibt es
+[winget/build-winget.ps1](winget/build-winget.ps1):
+
+```bash
+powershell -ExecutionPolicy Bypass -File winget/build-winget.ps1
+winget validate --manifest winget\manifests\<version>
+```
+
+Das Skript holt die SHA256-Summen wie das Chocolatey-Skript aus dem Release, lädt zusätzlich die
+beiden MSIs und liest deren `ProductCode` aus der MSI-Datenbank: `installer/MultiSnip.wxs` setzt
+`Product Id="*"`, der Code wird also bei jedem Build neu gewürfelt, ist für x64 und x86
+verschieden und steht in keiner Quelldatei. Der `UpgradeCode` ist dagegen fest. Die drei Manifeste
+landen unter `winget/manifests/<version>/` und gehören in einem Fork nach
+`manifests/b/BjWe/MultiSnip/<version>/`. Im Repository liegt nur die erste Einreichung; alles
+Weitere entsteht in winget-pkgs selbst.
+
 ### Release
 
 [.github/workflows/build.yml](.github/workflows/build.yml) baut EXE und MSI für x64 und x86 bei
 jedem Push. Ein Tag `v<version>` löst [release.yml](.github/workflows/release.yml) aus: der
 Workflow prüft, dass der Tag zu `APP_VERSION_STR` in `src/resource.h` passt, baut beide
-Plattformen und hängt MSIs und EXEs an ein GitHub-Release.
+Plattformen und hängt MSIs und EXEs an ein GitHub-Release. Ist das Release veröffentlicht und
+kein Vorab-Release, läuft danach [winget.yml](.github/workflows/winget.yml) und reicht die Version
+bei winget ein; das Chocolatey-Paket wird weiter von Hand gebaut und gepusht.
 
 ```bash
 git tag v1.1.0 && git push origin v1.1.0
@@ -296,4 +333,5 @@ Quellcode: https://github.com/BjWe/MultiSnip
 | `src/app.ico`, `src/resource.h` | Programmsymbol (16–256 px) und zentrale Versionsnummer |
 | `installer/` | WiX-Paketbeschreibung, Lizenz für den Dialog und `build-msi.ps1` |
 | `choco/` | Chocolatey-Paket: `multisnip.nuspec`, `tools/` und `build-choco.ps1` |
-| `.github/workflows/` | Build bei jedem Push, Release beim Tag `v<version>` |
+| `winget/` | `build-winget.ps1` und die Manifeste der ersten winget-Einreichung |
+| `.github/workflows/` | Build bei jedem Push, Release beim Tag `v<version>`, winget beim Release |

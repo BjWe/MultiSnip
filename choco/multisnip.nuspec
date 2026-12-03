@@ -4,7 +4,7 @@
 <package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
   <metadata>
     <id>multisnip</id>
-    <version>1.1.1</version>
+    <version>1.1.3</version>
     <packageSourceUrl>https://github.com/BjWe/MultiSnip/tree/main/choco</packageSourceUrl>
     <owners>bjwe</owners>
 
@@ -41,6 +41,15 @@ whole stack can be copied or exported as a single image.
   result in an editable dialog. Needs a Windows language pack that includes OCR.
 * **Clipboard and export** - copy the whole stack or a single snip (CF_DIB plus
   PNG), or save the composite as a PNG.
+* **PDF export** - one snip per page or everything on one long page, in A4 with
+  a margin or exactly at image size. The PNG stream is embedded losslessly, so
+  nothing is re-encoded; PDF/A-1b is optional.
+* **Printing** - print a whole tab or a single snip. The paper formats come from
+  the printer driver, so a label printer offers its own rolls. Size (fit,
+  original or a fixed percentage), placement on the sheet and the number of
+  copies are selectable, with an inline preview of page one.
+* **Rotate and duplicate** - turn a snip in 90 degree steps with image, crop and
+  annotation layers together, or duplicate it as its own file.
 * **Global hotkey** - `Ctrl+PrtScn` by default, plus full keyboard navigation
   and a tray icon.
 * **Plain file storage** - snips are PNGs and INI files under
@@ -54,7 +63,7 @@ whole stack can be copied or exported as a single image.
   `%LocalAppData%\MultiSnip` are kept on uninstall.
 * The binaries are not code signed, so SmartScreen may warn on first launch.
 ]]></description>
-    <releaseNotes>https://github.com/BjWe/MultiSnip/releases/tag/v1.1.1</releaseNotes>
+    <releaseNotes>https://github.com/BjWe/MultiSnip/releases/tag/v1.1.3</releaseNotes>
   </metadata>
   <files>
     <file src="tools\**" target="tools" />

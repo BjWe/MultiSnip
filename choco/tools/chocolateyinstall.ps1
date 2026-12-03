@@ -2,9 +2,9 @@
 # Die drei markierten Zeilen schreibt choco\build-choco.ps1 bei jedem Release neu.
 $ErrorActionPreference = 'Stop'
 
-$version    = '1.1.1'                                                           # VERSION
-$checksum32 = '30f7006e0a97a9302b319efa261c8f52da681412ae392cfdaabf8a877edc6c79'  # CHECKSUM32
-$checksum64 = '319addbefe46e8fea5a0032fd8aacab4658aa570a1ab0dfe2e6d86c03f6ef2c4'  # CHECKSUM64
+$version    = '1.1.3'                                                           # VERSION
+$checksum32 = '9c5f8dd3d9fd42643751b8baa6df86255e8264c26f56c3c2af908825210f05a4'  # CHECKSUM32
+$checksum64 = '50594a6c49aeab7d82674c240499e96f6cd404397098eb0004ea5951f05a1bce'  # CHECKSUM64
 
 $base = "https://github.com/BjWe/MultiSnip/releases/download/v$version"
 

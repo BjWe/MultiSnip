@@ -270,11 +270,21 @@ static void LoadGlobal()
     o.pdfPages = Clamp(f.GetInt(L"Defaults", L"PdfPages", d.pdfPages), 0, 1);
     o.pdfPaper = Clamp(f.GetInt(L"Defaults", L"PdfPaper", d.pdfPaper), 0, 1);
     o.pdfA = Clamp(f.GetInt(L"Defaults", L"PdfA", d.pdfA), 0, 1);
+    o.printer = f.Get(L"Defaults", L"Printer", d.printer);
+    o.printPaper = Clamp(f.GetInt(L"Defaults", L"PrintPaper", d.printPaper), 0, 0xFFFF);
+    o.printPages = Clamp(f.GetInt(L"Defaults", L"PrintPages", d.printPages), 0, 1);
+    o.printScale = Clamp(f.GetInt(L"Defaults", L"PrintScale", d.printScale), 0, 2);
+    o.printPercent = Clamp(f.GetInt(L"Defaults", L"PrintPercent", d.printPercent), 1, 1000);
+    o.printOrient = Clamp(f.GetInt(L"Defaults", L"PrintOrient", d.printOrient), 0, 2);
+    o.printAlignH = Clamp(f.GetInt(L"Defaults", L"PrintAlignH", d.printAlignH), 0, 2);
+    o.printAlignV = Clamp(f.GetInt(L"Defaults", L"PrintAlignV", d.printAlignV), 0, 2);
+    o.printCopies = Clamp(f.GetInt(L"Defaults", L"PrintCopies", d.printCopies), 1, 999);
     o.captureCursor = f.GetInt(L"Defaults", L"CaptureCursor", d.captureCursor) != 0;
     o.hotMod = (UINT)f.GetInt(L"Defaults", L"HotkeyMod", (int)d.hotMod) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN);
     o.hotVk = (UINT)f.GetInt(L"Defaults", L"HotkeyKey", (int)d.hotVk);
     if (!Model_HotkeyValid(o.hotMod, o.hotVk)) { o.hotMod = d.hotMod; o.hotVk = d.hotVk; }
     o.dashboard = f.GetInt(L"Defaults", L"Dashboard", d.dashboard) != 0;
+    o.closeToTray = f.GetInt(L"Defaults", L"CloseToTray", d.closeToTray) != 0;
     o.noAskDelete = f.GetInt(L"Defaults", L"NoAskDelete", d.noAskDelete) != 0;
     o.language = Clamp(f.GetInt(L"Defaults", L"Language", 0), 0, 3);
     Lang_Set((Lang)o.language);
@@ -406,10 +416,20 @@ bool Model_SaveGlobal()
     w.SetInt(L"Defaults", L"PdfPages", d.pdfPages);
     w.SetInt(L"Defaults", L"PdfPaper", d.pdfPaper);
     w.SetInt(L"Defaults", L"PdfA", d.pdfA);
+    w.Set(L"Defaults", L"Printer", d.printer);
+    w.SetInt(L"Defaults", L"PrintPaper", d.printPaper);
+    w.SetInt(L"Defaults", L"PrintPages", d.printPages);
+    w.SetInt(L"Defaults", L"PrintScale", d.printScale);
+    w.SetInt(L"Defaults", L"PrintPercent", d.printPercent);
+    w.SetInt(L"Defaults", L"PrintOrient", d.printOrient);
+    w.SetInt(L"Defaults", L"PrintAlignH", d.printAlignH);
+    w.SetInt(L"Defaults", L"PrintAlignV", d.printAlignV);
+    w.SetInt(L"Defaults", L"PrintCopies", d.printCopies);
     w.SetInt(L"Defaults", L"CaptureCursor", d.captureCursor ? 1 : 0);
     w.SetInt(L"Defaults", L"HotkeyMod", (int)d.hotMod);
     w.SetInt(L"Defaults", L"HotkeyKey", (int)d.hotVk);
     w.SetInt(L"Defaults", L"Dashboard", d.dashboard ? 1 : 0);
+    w.SetInt(L"Defaults", L"CloseToTray", d.closeToTray ? 1 : 0);
     w.SetInt(L"Defaults", L"NoAskDelete", d.noAskDelete ? 1 : 0);
     w.SetInt(L"Defaults", L"Language", d.language);
     w.SetInt(L"Defaults", L"Theme", d.theme);
@@ -522,6 +542,43 @@ void Model_DeleteSnippet(Tab& t, size_t idx)
     DeleteFileW((t.Dir() + L"\\" + t.snippets[idx]->file).c_str());
     DeleteFileW((t.Dir() + L"\\" + t.snippets[idx]->file + L".ann.ini").c_str());
     t.snippets.erase(t.snippets.begin() + idx);   // Destruktor gibt Bitmap frei
+}
+
+bool Model_RotateSnippet(Tab& t, size_t idx, bool cw)
+{
+    if (idx >= t.snippets.size()) return false;
+    Snippet& s = *t.snippets[idx];
+    if (!s.bmp || s.w <= 0 || s.h <= 0) return false;
+    HBITMAP rot = Image_Rotate90(s.bmp, s.w, s.h, cw);
+    if (!rot) return false;
+
+    const int ow = s.w, oh = s.h;
+    if (s.HasCrop()) s.crop = Image_RotateRect90(s.crop, ow, oh, cw);
+    Annot_Rotate90(s.layers, ow, oh, cw);
+    s.SetBitmap(rot, oh, ow);                       // Breite und Hoehe tauschen
+    s.unsaved = !Model_SaveSnippetPng(t, s);        // bei Fehler bleibt die Drehung im Speicher
+    Model_SaveAnnot(t, s);
+    return true;
+}
+
+int Model_DuplicateSnippet(Tab& t, size_t idx)
+{
+    if (idx >= t.snippets.size()) return -1;
+    Snippet& src = *t.snippets[idx];
+    if (!src.bmp || src.w <= 0 || src.h <= 0) return -1;
+    HBITMAP copy = Image_Clone(src.bmp, src.w, src.h);
+    if (!copy) return -1;
+
+    auto ns = std::make_unique<Snippet>();
+    ns->file = Model_NewSnippetFile(t);
+    ns->visible = src.visible;
+    ns->crop = src.crop;
+    ns->layers = src.layers;                        // Ebenen werden mitkopiert
+    ns->SetBitmap(copy, src.w, src.h);
+    ns->unsaved = !Model_SaveSnippetPng(t, *ns);
+    Model_SaveAnnot(t, *ns);
+    t.snippets.insert(t.snippets.begin() + (ptrdiff_t)idx + 1, std::move(ns));
+    return (int)idx + 1;
 }
 
 std::wstring Model_NewSnippetFile(const Tab& t)

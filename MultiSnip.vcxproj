@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32"><Configuration>Debug</Configuration><Platform>Win32</Platform></ProjectConfiguration>
@@ -52,7 +52,7 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <LargeAddressAware>true</LargeAddressAware>
-      <AdditionalDependencies>gdiplus.lib;comctl32.lib;comdlg32.lib;shell32.lib;ole32.lib;msimg32.lib;dwmapi.lib;shcore.lib;advapi32.lib;WindowsApp.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>gdiplus.lib;comctl32.lib;comdlg32.lib;shell32.lib;ole32.lib;msimg32.lib;dwmapi.lib;shcore.lib;advapi32.lib;winspool.lib;WindowsApp.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
@@ -80,6 +80,7 @@
     <ClCompile Include="src\Model.cpp" />
     <ClCompile Include="src\Image.cpp" />
     <ClCompile Include="src\Pdf.cpp" />
+    <ClCompile Include="src\Print.cpp" />
     <ClCompile Include="src\Annot.cpp" />
     <ClCompile Include="src\Lang.cpp" />
     <ClCompile Include="src\Capture.cpp" />
@@ -91,6 +92,7 @@
     <ClInclude Include="src\Model.h" />
     <ClInclude Include="src\Image.h" />
     <ClInclude Include="src\Pdf.h" />
+    <ClInclude Include="src\Print.h" />
     <ClInclude Include="src\Annot.h" />
     <ClInclude Include="src\Lang.h" />
     <ClInclude Include="src\Capture.h" />

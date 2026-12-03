@@ -1,6 +1,7 @@
 #include "Image.h"
 #include "Util.h"
 #include <algorithm>
+#include <cstring>
 #include <objidl.h>
 // gdiplus-Header verwenden min/max als Makros; mit NOMINMAX brauchen sie die std-Varianten.
 using std::min;
@@ -144,6 +145,81 @@ void Image_FixAlpha(HBITMAP dib)
         size_t n = (size_t)ds.dsBm.bmWidthBytes * (size_t)ds.dsBm.bmHeight;
         for (size_t i = 3; i < n; i += 4) p[i] = 0xFF;
     }
+}
+
+std::vector<HBITMAP> Image_BuildPages(const Tab& t, bool singlePage)
+{
+    std::vector<HBITMAP> pages;
+    if (singlePage) {
+        HBITMAP c = Image_BuildComposite(t, nullptr, nullptr);
+        if (c) pages.push_back(c);
+        return pages;
+    }
+    for (auto& s : t.snippets) {
+        if (!s->visible || s->w <= 0 || s->h <= 0) continue;
+        HBITMAP b = Image_RenderSnippet(*s);
+        if (b) pages.push_back(b);
+    }
+    return pages;
+}
+
+// Pixel eines beliebigen Bitmaps als 32-bpp-Block von oben nach unten lesen.
+static bool ReadPixels(HBITMAP src, int w, int h, std::vector<DWORD>& out)
+{
+    if (!src || w <= 0 || h <= 0) return false;
+    out.assign((size_t)w * h, 0);
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;                 // negativ = top-down
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    HDC dc = CreateCompatibleDC(NULL);
+    if (!dc) return false;
+    int got = GetDIBits(dc, src, 0, (UINT)h, out.data(), &bi, DIB_RGB_COLORS);
+    DeleteDC(dc);
+    return got == h;
+}
+
+HBITMAP Image_Rotate90(HBITMAP src, int w, int h, bool cw)
+{
+    std::vector<DWORD> px;
+    if (!ReadPixels(src, w, h, px)) return nullptr;
+    void* bits = nullptr;
+    HBITMAP dst = Image_CreateDib(h, w, &bits);       // Seitenverhaeltnis dreht sich mit
+    if (!dst || !bits) { if (dst) DeleteObject(dst); return nullptr; }
+    DWORD* d = (DWORD*)bits;
+    // Zielbreite ist h. Im Uhrzeigersinn wandert (x,y) nach (h-1-y, x),
+    // gegen den Uhrzeigersinn nach (y, w-1-x).
+    for (int y = 0; y < h; y++) {
+        const DWORD* row = px.data() + (size_t)y * w;
+        for (int x = 0; x < w; x++) {
+            int nx = cw ? (h - 1 - y) : y;
+            int ny = cw ? x : (w - 1 - x);
+            d[(size_t)ny * h + nx] = row[x];
+        }
+    }
+    return dst;
+}
+
+RECT Image_RotateRect90(const RECT& r, int w, int h, bool cw)
+{
+    // Im Uhrzeigersinn wird aus [l,t,r,b) das Rechteck [h-b, l, h-t, r),
+    // dagegen [t, w-r, b, w-l).
+    return cw ? RECT{ h - r.bottom, r.left, h - r.top, r.right }
+              : RECT{ r.top, w - r.right, r.bottom, w - r.left };
+}
+
+HBITMAP Image_Clone(HBITMAP src, int w, int h)
+{
+    std::vector<DWORD> px;
+    if (!ReadPixels(src, w, h, px)) return nullptr;
+    void* bits = nullptr;
+    HBITMAP dst = Image_CreateDib(w, h, &bits);
+    if (!dst || !bits) { if (dst) DeleteObject(dst); return nullptr; }
+    memcpy(bits, px.data(), px.size() * sizeof(DWORD));
+    return dst;
 }
 
 HBITMAP Image_RenderSnippet(const Snippet& s, bool withAnnotations)

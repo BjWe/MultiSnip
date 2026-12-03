@@ -39,4 +39,6 @@ void Annot_RenderShape(HDC dc, const Shape& sh, int imgW, int imgH, double zoom,
 int  Annot_HitTest(const Layer& layer, AnnPoint p, float tol);
 RECT Annot_Bounds(const Shape& sh);         // Bounding-Box in Bildpixeln
 void Annot_Move(Shape& sh, float dx, float dy);
+// Dreht alle Formen mit dem Bild. w/h sind die Masse VOR der Drehung.
+void Annot_Rotate90(std::vector<Layer>& layers, int w, int h, bool cw);
 int  Annot_FontPx(int width);               // Textgroesse fuer die Strichstaerke

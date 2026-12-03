@@ -113,6 +113,9 @@ git tag v1.1.0 && git push origin v1.1.0
 | Ausschnitt ausblenden | Checkbox in der Steuerleiste |
 | Ausschnitt ersetzen | Knopf „Ersetzen“ (Capture im Ersetzen-Modus, gleiche Datei) |
 | Ausschnitt löschen | „x“ in der Steuerleiste (Task-Dialog mit „Nicht mehr nachfragen“) |
+| Ausschnitt drehen | Die beiden Drehknöpfe in der Kartenleiste (gespiegeltes Symbolpaar: links und rechts herum) oder das „…“-Menü. Gedreht werden das PNG, der Zuschnitt und die Ebenen, in 90°-Schritten verlustfrei – viermal klicken ist wieder der Anfang |
+| Ausschnitt duplizieren | „…“-Menü in der Kartenleiste. Die Kopie landet direkt hinter dem Original, mit Zuschnitt und Ebenen, als eigene PNG-Datei |
+| Drucken | Knopf „Drucken“ in der Befehlsleiste für den ganzen Tab, oder „…“-Menü einer Karte für einen einzelnen Ausschnitt. Ein Dialog fragt Drucker, Papierformat, Seiten, Größe, Ausrichtung, Platzierung auf dem Blatt und Anzahl und zeigt eine Vorschau; die Formate kommen vom Druckertreiber. Die Auswahl bleibt als Vorgabe erhalten |
 | Umsortieren | Ausschnitt mit der Maus ziehen, Einfügemarker zeigt das Ziel |
 | Ausschnitt beschriften | Stift-Symbol auf der Karte oder Doppelklick öffnet den Editor (siehe unten) |
 | Gesamtbild kopieren | „Kopieren“ oder `Strg+C` (CF_DIB + PNG in der Zwischenablage) |
@@ -125,7 +128,7 @@ git tag v1.1.0 && git push origin v1.1.0
 | Tab wechseln | Klick, `Strg+Tab` / `Strg+Umschalt+Tab`; passen nicht alle Tabs in die Leiste, listet „…“ rechts alle auf |
 | Zoom der Vorschau | `Strg+Mausrad`, `Strg++`/`Strg+-`, `Strg+0`, Knöpfe in der Statuszeile |
 | Scrollen | Mausrad senkrecht, `Umschalt+Mausrad` waagerecht (breite Ausschnitte), Scrollbalken rechts und unten |
-| Fenster schließen | versteckt nur im Tray; Beenden über das Tray-Menü |
+| Fenster schließen | versteckt standardmäßig nur im Tray; Beenden über das Tray-Menü. Unter „Einstellungen → Schließen versteckt im Tray“ abschaltbar, dann beendet das Kreuz das Programm. Das Tray-Symbol bleibt in beiden Fällen |
 
 ### PDF im Einzelnen
 
@@ -145,6 +148,55 @@ sollte sie einmal mit einem Validator (etwa veraPDF) gegenlesen.
 
 Seiten jenseits der PDF-Grenze von 14400 Punkten (200 Zoll) werden gleichmäßig verkleinert; ein
 sehr langer Stapel bleibt also eine Seite, nur kleiner.
+
+### Drucken im Einzelnen
+
+Die Papierformate kommen aus dem Druckertreiber (`DeviceCapabilities`), nicht aus einer festen
+Liste. Ein Etikettendrucker meldet so seine eigenen Formate – beim Test meldete ein Brother
+QL-570 53 Stück, von `17mm x 54mm` bis `62mm x 100mm`.
+
+**Jede Abfrage am Drucker läuft in einem eigenen Thread.** `EnumPrinters`,
+`DeviceCapabilities`, `CreateDC` und `StartDoc` fragen den Treiber und können bei einem
+abgemeldeten Netzwerkdrucker oder einem Gerät im Standby sekundenlang hängen; genau daran friert
+andere Software ein. Der Dialog geht sofort auf, zeigt „Drucker werden gesucht …“ und füllt sich
+nach, sobald Antworten eintreffen. Zum Vergleich auf einem Testrechner: die Formatliste eines
+umgeleiteten Etikettendruckers brauchte 359 ms, die von „Microsoft Print to PDF“ 1406 ms – so
+lange hätte das Fenster sonst gestanden. Wer den Drucker wechselt, während eine alte Antwort noch
+unterwegs ist, bekommt sie nicht mehr untergeschoben: jede Abfrage trägt eine laufende Nummer,
+veraltete Antworten werden verworfen. Die Threads werden nie eingesammelt; damit ein hängender
+Thread beim Beenden nichts mehr anfassen kann, teilt sich das Modul keinen Zustand.
+
+Größe und Ausrichtung:
+
+* **Einpassen** streckt das Bild so weit, dass es die Seite in einer Richtung ganz ausfüllt, und
+  hält dabei das Seitenverhältnis. Ein kleines Etikettenbild wird dafür auch vergrößert.
+* **Originalgröße** rechnet 1 px = 1/96 Zoll. Passt das nicht auf die Seite, wird gleichmäßig
+  verkleinert statt abgeschnitten.
+* **Fester Faktor** nimmt die Prozentzahl aus dem Eingabefeld, bezogen auf die Originalgröße.
+  Hier wird *nicht* verkleinert: wer eine Zahl nennt, bekommt sie. Läuft das Bild dabei über das
+  Blatt hinaus, sagt es die Vorschau und rahmt die Seite rot ein.
+* **Automatisch** dreht das *Bild* um 90°, wenn es dann größer auf die Seite passt – nicht die
+  Seite. Das kommt auch mit Etikettendruckern zurecht, die `dmOrientation` ignorieren.
+  „Hochformat“ und „Querformat“ setzen stattdessen die Ausrichtung im Treiber.
+
+**Platzierung** legt fest, wo das Bild auf dem Blatt sitzt: waagerecht links, mittig oder rechts,
+senkrecht oben, mittig oder unten. Auf einer breiten Etikettenrolle ist der linke Anschlag oft
+das, was man will.
+
+Die **Vorschau** rechts im Dialog zeigt Seite 1 auf dem gewählten Blatt und darunter das
+tatsächliche Maß in Millimetern samt wirksamem Faktor. Sie aktualisiert sich bei jeder Änderung.
+Gerechnet wird mit derselben Funktion wie beim Druck (`Print_Plan`), nur in 1/100 mm statt in
+Gerätepunkten – zwei getrennte Rechnungen würden mit der Zeit auseinanderlaufen und die Vorschau
+etwas anderes zeigen, als hinterher aus dem Drucker kommt. Das Blattmaß stammt aus dem gewählten
+Format, also vom Treiber; der nicht bedruckbare Rand steckt nicht darin, für „wo sitzt es“ macht
+das nichts aus. Ist noch kein Format gewählt und meldet der Treiber auch keine Vorgabe – der
+Brother QL-570 tut das nicht –, nimmt die Vorschau A4 an und sagt es. Gebaut wird nur die erste
+Seite, einmal, und gleich verkleinert: eine Gesamtseite kann sehr hoch werden.
+
+Es wird bewusst **nicht geglättet** (`COLORONCOLOR`): Strichcodes auf einem Etikett bleiben so
+scharf, statt beim Skalieren zu grauem Matsch zu verlaufen. Mehrere Exemplare druckt MultiSnip
+selbst nacheinander, statt sich auf `dmCopies` zu verlassen, das manche Treiber ignorieren.
+
 
 ## Tastaturnavigation
 
@@ -189,7 +241,8 @@ Doppelklick benennt um. Gezeichnet wird immer in der markierten Ebene.
 mitschleppen; ein Ordner aus älteren Versionen unter `%AppData%` wird beim ersten Start verschoben).
 
 - `MultiSnip.ini` – `[Defaults]` (Füllfarbe, Paddings, Verzögerung, Mauszeiger, Hotkey,
-  Dashboard, Lösch-Nachfrage, Sprache, Nummern-Zählbereich, PDF-Export) und `[State]`
+  Dashboard, Verhalten beim Schließen, Lösch-Nachfrage, Sprache, Nummern-Zählbereich, PDF-Export, zuletzt benutzter
+  Drucker samt Papierformat und Druckeinstellungen) und `[State]`
   (letzter Tab, Fensterposition).
 - Pro Tab ein Ordner mit GUID-Namen: `tab.ini` (Titel, Reihenfolge, Farbe, Paddings, Verzögerung,
   Nummern-Zählbereich, Scroll, Snippet-Liste mit Datei/Sichtbarkeit/Position) plus die
@@ -234,6 +287,7 @@ Quellcode: https://github.com/BjWe/MultiSnip
 | `src/Model.*` | Datenmodell (Tabs, Snippets), INI-Persistenz, Ordner-Scan |
 | `src/Image.*` | GDI+-Init, PNG laden/speichern, Layout + Gesamtbild, Clipboard |
 | `src/Pdf.*` | PDF-Export von Hand (keine Bibliothek): Seitengeometrie, Bilder verlustfrei als /FlateDecode |
+| `src/Print.*` | Drucken: Druckerliste und Papierformate über Arbeitsthreads, Platzierung auf der Seite (`Print_Plan`, dieselbe Rechnung auch für die Vorschau), Ausgabe per `StretchDIBits` |
 | `src/Capture.*` | Einfrieren pro Monitor, Overlay-Fenster, Auswahl, Abbruch-Routine |
 | `src/Ocr.*` | Texterkennung über Windows.Media.Ocr (C++/WinRT, Arbeitsthread, Ergebnis per Fensternachricht) |
 | `src/MainWindow.cpp` | Hauptfenster (selbst gezeichnet, Double Buffering), Tabs, Stapel, Drag, Zoom, Dashboard, Einstellungen, Tray, Hotkey, `wWinMain` |

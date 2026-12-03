@@ -743,18 +743,7 @@ bool Pdf_ExportTab(const Tab& t, const PdfOptions& o, const std::wstring& path, 
     PdfOptions opt = o;
     if (opt.title.empty()) opt.title = t.title;
 
-    if (o.pages == PdfPages::Single) {
-        int w = 0, h = 0;
-        HBITMAP c = Image_BuildComposite(t, &w, &h);
-        if (c) pages.push_back(c);
-    }
-    else {
-        for (auto& s : t.snippets) {
-            if (!s->visible || s->w <= 0 || s->h <= 0) continue;
-            HBITMAP b = Image_RenderSnippet(*s);
-            if (b) pages.push_back(b);
-        }
-    }
+    pages = Image_BuildPages(t, o.pages == PdfPages::Single);
 
     if (pages.empty()) {
         SetLastError(ERROR_INVALID_PARAMETER);

@@ -53,9 +53,9 @@ static const wchar_t* kStr[S__COUNT][3] = {
         L"Ctrl+wheel zooms the preview. Copy and Save always use the original pixels.",
         L"Ctrl+rueda hace zoom en la vista previa. Copiar y Guardar usan siempre los píxeles originales." },
     /* S_STEP8 */ {
-        L"Füllfarbe, Abstände, Verzögerung, Mauszeiger und Hotkey unter „Einstellungen“. Schließen versteckt nur im Tray.",
-        L"Fill colour, spacing, delay, mouse pointer and hotkey are in “Settings”. Closing only hides to the tray.",
-        L"Color de relleno, espacios, retardo, puntero y atajo en «Ajustes». Cerrar solo oculta en la bandeja." },
+        L"Füllfarbe, Abstände, Verzögerung, Mauszeiger und Hotkey unter „Einstellungen“ – dort steht auch, ob Schließen im Tray versteckt.",
+        L"Fill colour, spacing, delay, mouse pointer and hotkey are in “Settings” – including whether closing hides to the tray.",
+        L"Color de relleno, espacios, retardo, puntero y atajo en «Ajustes», también si cerrar oculta en la bandeja." },
     /* S_NEW_TAB_BTN */ { L"Neuen Tab anlegen", L"Create new tab", L"Crear pestaña nueva" },
     /* S_NONE      */ { L"keine", L"none", L"ninguno" },
     /* S_ON        */ { L"Ein", L"On", L"Sí" },
@@ -77,6 +77,14 @@ static const wchar_t* kStr[S__COUNT][3] = {
     /* S_PRESS_KEYS */ { L"Tastenkombination drücken…", L"Press key combination…", L"Pulsa la combinación de teclas…" },
     /* S_SET_DASH  */ { L"Dashboard-Tab anzeigen", L"Show dashboard tab", L"Mostrar pestaña de inicio" },
     /* S_SET_DASH_D */ { L"Startseite mit Hilfe ganz links in der Tab-Leiste", L"Start page with help at the far left of the tab bar", L"Página de inicio con ayuda a la izquierda de la barra de pestañas" },
+    /* S_SET_TRAY  */ {
+        L"Schließen versteckt im Tray",
+        L"Closing hides to the tray",
+        L"Cerrar oculta en la bandeja" },
+    /* S_SET_TRAY_D */ {
+        L"Aus: Das Kreuz beendet MultiSnip. Das Tray-Symbol bleibt, solange es läuft.",
+        L"Off: the X quits MultiSnip. The tray icon stays while it runs.",
+        L"Desactivado: la X cierra MultiSnip. El icono de la bandeja permanece mientras se ejecuta." },
     /* S_SET_ASK   */ { L"Sicherheitsabfrage beim Löschen", L"Confirm before deleting", L"Confirmar antes de eliminar" },
     /* S_SET_ASK_OFF */ { L"Deaktiviert: Ausschnitte werden ohne Nachfrage gelöscht", L"Disabled: snippets are deleted without asking", L"Desactivado: los recortes se eliminan sin preguntar" },
     /* S_SET_ASK_ON */ { L"Aktiv: vor dem Löschen eines Ausschnitts wird gefragt", L"Active: asks before a snippet is deleted", L"Activo: pregunta antes de eliminar un recorte" },
@@ -247,6 +255,77 @@ static const wchar_t* kStr[S__COUNT][3] = {
         L"PDF/A nicht möglich: das sRGB-Farbprofil von Windows ist nicht lesbar",
         L"PDF/A not possible: the Windows sRGB colour profile cannot be read",
         L"PDF/A no es posible: no se puede leer el perfil de color sRGB de Windows" },
+    /* S_ROT_L      */ { L"Nach links drehen", L"Rotate left", L"Girar a la izquierda" },
+    /* S_ROT_R      */ { L"Nach rechts drehen", L"Rotate right", L"Girar a la derecha" },
+    /* S_DUPLICATE  */ { L"Duplizieren", L"Duplicate", L"Duplicar" },
+    /* S_ROT_FAILED */ { L"Drehen nicht möglich", L"Cannot rotate", L"No se puede girar" },
+    /* S_DUP_FAILED */ { L"Duplizieren nicht möglich", L"Cannot duplicate", L"No se puede duplicar" },
+    /* S_DUPLICATED_FMT */ {
+        L"Ausschnitt #%d dupliziert", L"Snippet #%d duplicated", L"Recorte n.º %d duplicado" },
+
+    /* S_PRINT      */ { L"Drucken", L"Print", L"Imprimir" },
+    /* S_PRINT_TITLE */ { L"Drucken", L"Print", L"Imprimir" },
+    /* S_PRINT_PRINTER */ { L"Drucker", L"Printer", L"Impresora" },
+    /* S_PRINT_SEARCHING */ {
+        L"Drucker werden gesucht …", L"Looking for printers …", L"Buscando impresoras …" },
+    /* S_PRINT_NO_PRINTER */ {
+        L"Kein Drucker gefunden", L"No printer found", L"No se encontró ninguna impresora" },
+    /* S_PRINT_PAPER */ { L"Papier", L"Paper", L"Papel" },
+    /* S_PRINT_PAPER_LOADING */ {
+        L"Formate werden geladen …", L"Loading paper sizes …", L"Cargando tamaños …" },
+    /* S_PRINT_PAPER_DEF */ {
+        L"Vorgabe des Druckers", L"Printer default", L"Valor predeterminado de la impresora" },
+    /* S_PRINT_SCALE */ { L"Größe", L"Size", L"Tamaño" },
+    /* S_PRINT_FIT  */ { L"Auf die Seite einpassen", L"Fit to page", L"Ajustar a la página" },
+    /* S_PRINT_ORIG */ {
+        L"Originalgröße (1 px = 1/96 Zoll)",
+        L"Original size (1 px = 1/96 inch)",
+        L"Tamaño original (1 px = 1/96 pulgada)" },
+    /* S_PRINT_ORIENT */ { L"Ausrichtung", L"Orientation", L"Orientación" },
+    /* S_PRINT_AUTO */ { L"Automatisch", L"Automatic", L"Automática" },
+    /* S_PRINT_PORTRAIT */ { L"Hochformat", L"Portrait", L"Vertical" },
+    /* S_PRINT_LANDSCAPE */ { L"Querformat", L"Landscape", L"Horizontal" },
+    /* S_PRINT_COPIES */ { L"Exemplare", L"Copies", L"Copias" },
+    /* S_PRINT_BTN  */ { L"Drucken", L"Print", L"Imprimir" },
+    /* S_PRINT_WHAT_SNIP_FMT */ {
+        L"Ausschnitt #%d", L"Snippet #%d", L"Recorte n.º %d" },
+    /* S_PRINT_WHAT_TAB_FMT */ {
+        L"%d Ausschnitte aus „%s“", L"%d snippets from “%s”", L"%d recortes de «%s»" },
+    /* S_PRINT_SENDING */ {
+        L"Druckauftrag wird gesendet …", L"Sending print job …", L"Enviando trabajo de impresión …" },
+    /* S_PRINT_SENT_FMT */ {
+        L"%d Seite(n) an %s gesendet",
+        L"%d page(s) sent to %s",
+        L"%d página(s) enviadas a %s" },
+    /* S_PRINT_FAILED_FMT */ {
+        L"Druck fehlgeschlagen (%s, Fehler %u)",
+        L"Printing failed (%s, error %u)",
+        L"Error al imprimir (%s, error %u)" },
+    /* S_PRINT_BUSY */ {
+        L"Es läuft bereits ein Druckauftrag",
+        L"A print job is already running",
+        L"Ya hay un trabajo de impresión en curso" },
+    /* S_PRINT_FACTOR */ { L"Fester Faktor", L"Fixed factor", L"Factor fijo" },
+    /* S_PRINT_PERCENT */ { L"%", L"%", L"%" },
+    /* S_PRINT_PLACE */ { L"Platzierung", L"Placement", L"Posición" },
+    /* S_PRINT_AL   */ { L"Links", L"Left", L"Izquierda" },
+    /* S_PRINT_AC   */ { L"Mitte", L"Center", L"Centro" },
+    /* S_PRINT_AR   */ { L"Rechts", L"Right", L"Derecha" },
+    /* S_PRINT_AT   */ { L"Oben", L"Top", L"Arriba" },
+    /* S_PRINT_AM   */ { L"Mitte", L"Middle", L"Medio" },
+    /* S_PRINT_AB   */ { L"Unten", L"Bottom", L"Abajo" },
+    /* S_PRINT_PREVIEW */ { L"Vorschau", L"Preview", L"Vista previa" },
+    /* S_PRINT_PRV_PAGE_FMT */ {
+        L"Seite 1 von %d", L"Page 1 of %d", L"Página 1 de %d" },
+    /* S_PRINT_PRV_CLIP */ {
+        L"Läuft über die Seite hinaus",
+        L"Runs off the page",
+        L"Se sale de la página" },
+    /* S_PRINT_PRV_NOPAGE */ {
+        L"Seitengröße unbekannt, A4 angenommen",
+        L"Page size unknown, assuming A4",
+        L"Tamaño desconocido, se asume A4" },
+    /* S_PRINT_PRV_NONE */ { L"Keine Vorschau", L"No preview", L"Sin vista previa" },
 };
 
 static Lang g_sel = Lang::Auto;

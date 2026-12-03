@@ -15,6 +15,7 @@
 #include "Model.h"
 #include "Image.h"
 #include "Pdf.h"
+#include "Print.h"
 #include "Capture.h"
 #include "Util.h"
 #include "Lang.h"
@@ -28,6 +29,10 @@
 
 #define WM_TRAYICON   (WM_APP + 1)
 #define WM_OCR_RESULT (WM_APP + 2)
+// Antworten aus den Drucker-Arbeitsthreads (siehe Print.h)
+#define WM_PRN_LIST   (WM_APP + 3)
+#define WM_PRN_CAPS   (WM_APP + 4)
+#define WM_PRN_DONE   (WM_APP + 5)
 #define ICO_OCR       L"\xE8D2"
 enum { ID_HOTKEY = 1, IDT_AUTOSCROLL = 2, IDT_FLASH = 3 };
 enum { IDM_SNIP = 100, IDM_SHOW, IDM_EXIT, IDM_DELAY_BASE = 120, IDM_AUTOCOPY_BASE = 130, IDM_TAB_BASE = 200 };
@@ -86,6 +91,9 @@ static bool g_dark = false;
 #define ICO_COPY     L"\xE8C8"
 #define ICO_SAVE     L"\xE74E"
 #define ICO_PDF      L"\xE8A5"
+#define ICO_PRINT    L"\xE749"
+#define ICO_ROTATE   L"\xE7AD"      // nach rechts; nach links wird derselbe Glyph gespiegelt
+#define ICO_MORE     L"\xE712"
 #define ICO_RENAME   L"\xE8AC"
 #define ICO_SNIP     L"\xE7A8"
 #define ICO_REPLACE  L"\xE72C"
@@ -120,9 +128,9 @@ static const wchar_t* kGitHubUrl = L"https://github.com/BjWe/MultiSnip";
 
 enum class HK {
     None, Tab, TabClose, TabAdd, Dash,
-    Snip, SnipDelay, Copy, Save, Pdf, Rename, Settings,
+    Snip, SnipDelay, Copy, Save, Pdf, Print, Rename, Settings,
     ZoomOut, ZoomIn, ZoomReset,
-    SChk, SDel, SRep, SBody, SCopy, SOcr, DashNew,
+    SChk, SDel, SRep, SBody, SCopy, SOcr, SRotL, SRotR, SMore, DashNew,
     SetBack, SetToggle, SetMinus, SetPlus, SetColor, SetHotkey, SetResetAsk, SetLang, SetAutoCopy, SetNumScope,
     About, AboutGitHub,
     SEdit, Canvas, Tool, Color, Width, Undo, Redo, EdDone, EdDeleteSel,
@@ -133,7 +141,7 @@ struct Zone { RECT r; HK kind; int a; };
 struct Row { RECT strip, img; int top, bottom; };
 
 // Einstellungs-IDs fuer generische Zonen
-enum { SET_DEF_FILL = 0, SET_DEF_PADX, SET_DEF_PADY, SET_DELAY, SET_CURSOR, SET_DASH, SET_TAB_FILL, SET_TAB_PADX, SET_TAB_PADY, SET_TAB_DELAY };
+enum { SET_DEF_FILL = 0, SET_DEF_PADX, SET_DEF_PADY, SET_DELAY, SET_CURSOR, SET_DASH, SET_TAB_FILL, SET_TAB_PADX, SET_TAB_PADY, SET_TAB_DELAY, SET_TRAY };
 
 // ---------------------------------------------------------------- Zustand
 
@@ -358,6 +366,8 @@ static const wchar_t* GlyphFallbackText(wchar_t cp)
     case 0xE7A6: return L"\x21B7";  // Redo
     case 0xE74A: return L"\x2191";
     case 0xE74B: return L"\x2193";
+    case 0xE749: return L"\x2399";  // Print
+    case 0xE7AD: return L"\x21BB";  // Rotate
     default: return L"\x2022";
     }
 }
@@ -393,6 +403,25 @@ static void DrawIcon(HDC dc, const RECT& r, const wchar_t* glyph, COLORREF c, HF
         return;
     }
     DrawTextIn(dc, r, glyph, f, c, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+}
+
+// Denselben Glyph seitenverkehrt zeichnen: aus "nach rechts drehen" wird so
+// "nach links drehen". Zwei zueinander passende Icons gibt es in der
+// Symbolschrift nicht; ein gespiegeltes Paar ist eindeutiger als zwei
+// aehnliche Kreispfeile, von denen einer schon fuer "neu erfassen" steht.
+static void DrawIconMirrored(HDC dc, const RECT& r, const wchar_t* glyph, COLORREF c, HFONT f = nullptr)
+{
+    int oldMode = SetGraphicsMode(dc, GM_ADVANCED);
+    if (!oldMode) { DrawIcon(dc, r, glyph, c, f); return; }
+    XFORM old{};
+    if (!GetWorldTransform(dc, &old)) { SetGraphicsMode(dc, oldMode); DrawIcon(dc, r, glyph, c, f); return; }
+    XFORM mir{ -1.0f, 0.0f, 0.0f, 1.0f, (float)(r.left + r.right), 0.0f };
+    XFORM both{};
+    CombineTransform(&both, &mir, &old);
+    SetWorldTransform(dc, &both);
+    DrawIcon(dc, r, glyph, c, f);
+    SetWorldTransform(dc, &old);
+    SetGraphicsMode(dc, oldMode);
 }
 
 enum class BtnStyle { Standard, Accent, Subtle };
@@ -637,10 +666,25 @@ static void DrawToolbar(HDC dc, int cw)
         Zone_Add(arrow, HK::SnipDelay);
         x = whole.right + S(10);
     }
-    x = AddCmdButton(dc, x, y, ICO_COPY, TR(S_COPY), HK::Copy, BtnStyle::Subtle, hasTab);
-    x = AddCmdButton(dc, x, y, ICO_SAVE, TR(S_SAVE), HK::Save, BtnStyle::Subtle, hasTab);
-    x = AddCmdButton(dc, x, y, ICO_PDF, TR(S_PDF), HK::Pdf, BtnStyle::Subtle, hasTab);
-    x = AddCmdButton(dc, x, y, ICO_RENAME, TR(S_RENAME), HK::Rename, BtnStyle::Subtle, hasTab);
+    // Rechts sitzen Einstellungen und Info fest verankert. Passt die Knopfreihe
+    // nicht davor, fallen die Beschriftungen weg - lieber reine Symbole als
+    // Knoepfe, die uebereinander liegen.
+    {
+        struct CmdBtn { const wchar_t* icon; StrId text; HK k; };
+        static const CmdBtn cmds[] = {
+            { ICO_COPY,   S_COPY,   HK::Copy },
+            { ICO_SAVE,   S_SAVE,   HK::Save },
+            { ICO_PDF,    S_PDF,    HK::Pdf },
+            { ICO_PRINT,  S_PRINT,  HK::Print },
+            { ICO_RENAME, S_RENAME, HK::Rename },
+        };
+        int need = 0;
+        for (const CmdBtn& c : cmds) need += TextWidth(dc, g_font, TR(c.text)) + S(28) + S(14) + S(4);
+        bool labels = x + need <= cw - S(10) - S(36) - S(2) - S(36) - S(8);
+        for (const CmdBtn& c : cmds)
+            x = AddCmdButton(dc, x, y, c.icon, labels ? std::wstring(TR(c.text)) : std::wstring(),
+                c.k, BtnStyle::Subtle, hasTab);
+    }
 
     // rechts: Einstellungen, davor die Tab-eigenen Werte (Fuellfarbe, Rand, Abstand)
     RECT r{ cw - S(10) - S(36), y, cw - S(10), y + S(32) };
@@ -741,7 +785,9 @@ static int ComputeRows(Tab* t, const RECT& rc)
     Layout L = Image_ComputeLayout(*t, true);
     double z = g_zoom;
     int STRIP = S(36);
-    g_sheetW = std::max(S(320), (int)(L.width * z));
+    // Mindestbreite: die Knopfleiste des Ausschnitts darf nicht in Griff,
+    // Checkbox und Nummer hineinlaufen.
+    g_sheetW = std::max(S(420), (int)(L.width * z));
     int areaW = RW(rc) - SbW();
     g_maxScrollX = std::max(0, g_sheetW + 2 * S(16) - areaW);
     t->scrollX = std::max(0, std::min(t->scrollX, g_maxScrollX));
@@ -851,7 +897,7 @@ static void DrawStack(HDC dc, Tab* t, const RECT& rc)
         if (s.w > 0 && s.HasCrop()) swprintf_s(lab, L"%d × %d px  (%d × %d)", s.VW(), s.VH(), s.w, s.h);
         else if (s.w > 0) swprintf_s(lab, L"%d × %d px", s.w, s.h); else wcscpy_s(lab, L"?");
         int labw = TextWidth(dc, g_fontB, L"#" + std::to_wstring(i + 1)) + S(10);
-        RECT lr2{ lr.left + labw, r.strip.top, r.strip.right - S(194), r.strip.bottom };
+        RECT lr2{ lr.left + labw, r.strip.top, r.strip.right - S(302), r.strip.bottom };
         DrawTextIn(dc, lr2, lab, g_font, CLR_TEXT2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         RECT xr{ r.strip.right - S(40), cy - S(14), r.strip.right - S(6), cy + S(14) };
         bool xhot = IsHot(HK::SDel, i);
@@ -867,7 +913,24 @@ static void DrawStack(HDC dc, Tab* t, const RECT& rc)
         // Texterkennung (Windows-OCR) -> Dialog mit editierbarem Text
         RECT orr{ cr.left - S(36), cy - S(14), cr.left - S(2), cy + S(14) };
         DrawButton(dc, orr, ICO_OCR, L"", IsHot(HK::SOcr, i), BtnStyle::Subtle);
-        // Zonen in Leserichtung (Tab-Reihenfolge): Text, Kopieren, Bearbeiten, Ersetzen, Loeschen
+        // Drehen: ein Glyph, einmal normal und einmal gespiegelt
+        RECT rtr{ orr.left - S(36), cy - S(14), orr.left - S(2), cy + S(14) };
+        DrawButton(dc, rtr, ICO_ROTATE, L"", IsHot(HK::SRotR, i), BtnStyle::Subtle);
+        RECT rtl{ rtr.left - S(36), cy - S(14), rtr.left - S(2), cy + S(14) };
+        {
+            // Genau wie DrawButton im Stil Subtle, nur eben gespiegelt.
+            bool hot = IsHot(HK::SRotL, i);
+            if (hot) DrawRoundBox(dc, rtl, CLR_SUBTLE_HOT, CLR_SUBTLE_HOT, S(4));
+            DrawIconMirrored(dc, rtl, ICO_ROTATE, CLR_TEXT);
+        }
+        // Weiteres (Duplizieren, Drucken) im Menue: mit Beschriftung statt mit
+        // immer aehnlicheren Symbolen, und die Kopfzeile bleibt schmal genug.
+        RECT mr{ rtl.left - S(36), cy - S(14), rtl.left - S(2), cy + S(14) };
+        DrawButton(dc, mr, ICO_MORE, L"", IsHot(HK::SMore, i), BtnStyle::Subtle);
+        // Zonen in Leserichtung (Tab-Reihenfolge)
+        Zone_Add(mr, HK::SMore, i);
+        Zone_Add(rtl, HK::SRotL, i);
+        Zone_Add(rtr, HK::SRotR, i);
         Zone_Add(orr, HK::SOcr, i);
         Zone_Add(cr, HK::SCopy, i);
         Zone_Add(er, HK::SEdit, i);
@@ -1146,6 +1209,8 @@ static void DrawSettings(HDC dc, const RECT& rc)
     }
     c = SetCard(dc, y, ICO_HOME, TR(S_SET_DASH), TR(S_SET_DASH_D));
     SetToggleCtl(dc, c, SET_DASH, d.dashboard);
+    c = SetCard(dc, y, ICO_CLOSE, TR(S_SET_TRAY), TR(S_SET_TRAY_D));
+    SetToggleCtl(dc, c, SET_TRAY, d.closeToTray);
     {
         c = SetCard(dc, y, ICO_DELETE, TR(S_SET_ASK), d.noAskDelete ? TR(S_SET_ASK_OFF) : TR(S_SET_ASK_ON));
         int cy = (c.top + c.bottom) / 2;
@@ -2727,6 +2792,735 @@ static void DoExportPdf()
     else ShowSaveError(file, GetLastError());
 }
 
+// ------------------------------------------------- Drehen und Duplizieren
+
+static void RotateSnippet(int idx, bool cw)
+{
+    Tab* t = CurTab();
+    if (!t || idx < 0 || idx >= (int)t->snippets.size()) return;
+    Snippet& s = *t->snippets[idx];
+    if (!s.bmp) { Flash(TRF(S_FILE_MISSING_FMT, s.file.c_str())); return; }
+    if (!Model_RotateSnippet(*t, (size_t)idx, cw)) { Flash(TR(S_ROT_FAILED)); return; }
+    Model_SaveTab(*t);            // Zuschnitt hat sich mitgedreht
+    Redraw();
+}
+
+static void DuplicateSnippet(int idx)
+{
+    Tab* t = CurTab();
+    if (!t || idx < 0 || idx >= (int)t->snippets.size()) return;
+    if (!t->snippets[idx]->bmp) { Flash(TRF(S_FILE_MISSING_FMT, t->snippets[idx]->file.c_str())); return; }
+    if (Model_DuplicateSnippet(*t, (size_t)idx) < 0) { Flash(TR(S_DUP_FAILED)); return; }
+    Model_SaveTab(*t);
+    Flash(TRF(S_DUPLICATED_FMT, idx + 1));
+    Redraw();
+}
+
+// ---------------------------------------------------------------- Drucken
+
+enum {
+    IDC_PRN_PRINTER_L = 300, IDC_PRN_PRINTER, IDC_PRN_STATUS,
+    IDC_PRN_PAPER_L, IDC_PRN_PAPER, IDC_PRN_PAPER_INFO,
+    IDC_PRN_GRP_PAGES, IDC_PRN_PER, IDC_PRN_ONE,
+    // Die drei Groessen und die beiden Dreiergruppen der Platzierung muessen
+    // je zusammenhaengend bleiben: CheckRadioButton arbeitet ueber Bereiche.
+    IDC_PRN_GRP_SCALE, IDC_PRN_FIT, IDC_PRN_ORIG, IDC_PRN_FACTOR,
+    IDC_PRN_PERCENT_E, IDC_PRN_PERCENT_L,
+    IDC_PRN_GRP_ORIENT, IDC_PRN_AUTO, IDC_PRN_PORTRAIT, IDC_PRN_LANDSCAPE,
+    IDC_PRN_GRP_PLACE,
+    IDC_PRN_AL, IDC_PRN_AC, IDC_PRN_AR,
+    IDC_PRN_AT, IDC_PRN_AM, IDC_PRN_AB,
+    IDC_PRN_PREVIEW_L, IDC_PRN_PREVIEW,
+    IDC_PRN_COPIES_L, IDC_PRN_COPIES
+};
+
+// Auswahl und Zwischenstand des Druckdialogs. Er laeuft modal und nur einmal,
+// darum reichen Statics; die Antworten der Arbeitsthreads landen im
+// Hauptfenster und werden von dort in den offenen Dialog geschrieben.
+static HWND g_prnDlg = nullptr;
+// Laufende Nummer nur fuer die Formatabfrage: wer den Drucker wechselt, waehrend
+// eine alte Antwort unterwegs ist, bekommt sie nicht mehr untergeschoben. Die
+// Druckerliste braucht das nicht, sie gilt immer.
+static unsigned g_prnGen = 0;
+static PrinterList g_prnList;
+static bool g_prnListed = false;
+static PrinterCaps g_prnCaps;
+static std::wstring g_prnCapsFor;          // zu welchem Drucker g_prnCaps gehoert
+static std::wstring g_prnCapsWant;         // auf wessen Formate wir gerade warten
+static bool g_printBusy = false;
+static std::wstring g_prnName;
+static int g_prnPaper = 0, g_prnPages = 0, g_prnScale = 0, g_prnOrient = 0, g_prnCopies = 1;
+static int g_prnPercent = 100, g_prnAlignH = 1, g_prnAlignV = 1;
+static int g_prnOnly = -1;                 // -1 = ganzer Tab, sonst Index eines Ausschnitts
+
+static std::wstring MmPairText(double wmm, double hmm)
+{
+    wchar_t b[64];
+    swprintf_s(b, L"%.1f × %.1f mm", wmm, hmm);
+    // swprintf_s schreibt immer einen Punkt; im Deutschen gehoert hier ein
+    // Komma hin. Das Trennzeichen kommt aus den Windows-Einstellungen.
+    wchar_t dec[8] = L".";
+    if (GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SDECIMAL, dec, 8) <= 0) dec[0] = L'.';
+    std::wstring s = b;
+    if (dec[0] && dec[0] != L'.')
+        for (auto& ch : s) if (ch == L'.') ch = dec[0];
+    return s;
+}
+
+static std::wstring PaperSizeText(const PaperForm& f)
+{
+    if (f.tenthMmW <= 0 || f.tenthMmH <= 0) return L"";
+    return MmPairText(f.tenthMmW / 10.0, f.tenthMmH / 10.0);
+}
+
+static void PrnFillPaper(HWND dlg)
+{
+    HWND cb = GetDlgItem(dlg, IDC_PRN_PAPER);
+    SendMessageW(cb, CB_RESETCONTENT, 0, 0);
+    int sel = 0;
+    SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)TR(S_PRINT_PAPER_DEF));
+    SendMessageW(cb, CB_SETITEMDATA, 0, 0);
+    for (size_t i = 0; i < g_prnCaps.forms.size(); i++) {
+        const PaperForm& f = g_prnCaps.forms[i];
+        std::wstring line = f.name;
+        std::wstring sz = PaperSizeText(f);
+        if (!sz.empty()) line += L"  (" + sz + L")";
+        LRESULT at = SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)line.c_str());
+        if (at < 0) continue;
+        SendMessageW(cb, CB_SETITEMDATA, (WPARAM)at, (LPARAM)f.id);
+        // Zuletzt benutztes Format bevorzugen, sonst die Vorgabe des Treibers.
+        if (f.id && ((g_prnPaper && f.id == g_prnPaper) || (!g_prnPaper && f.id == g_prnCaps.defPaper)))
+            sel = (int)at;
+    }
+    EnableWindow(cb, TRUE);
+    SendMessageW(cb, CB_SETCURSEL, (WPARAM)sel, 0);
+    SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(IDC_PRN_PAPER, CBN_SELCHANGE), (LPARAM)cb);
+}
+
+static void PrnStartCaps(HWND dlg, const std::wstring& printer)
+{
+    g_prnCapsFor.clear();
+    g_prnCapsWant = printer;
+    g_prnCaps = PrinterCaps();
+    HWND cb = GetDlgItem(dlg, IDC_PRN_PAPER);
+    SendMessageW(cb, CB_RESETCONTENT, 0, 0);
+    EnableWindow(cb, FALSE);
+    SetDlgItemTextW(dlg, IDC_PRN_PAPER_INFO, TR(S_PRINT_PAPER_LOADING));
+    Print_QueryCaps(printer, g_hwnd, WM_PRN_CAPS, (WPARAM)(++g_prnGen));
+}
+
+static void PrnFillPrinters(HWND dlg)
+{
+    HWND cb = GetDlgItem(dlg, IDC_PRN_PRINTER);
+    SendMessageW(cb, CB_RESETCONTENT, 0, 0);
+    if (g_prnList.names.empty()) {
+        SetDlgItemTextW(dlg, IDC_PRN_STATUS, TR(S_PRINT_NO_PRINTER));
+        SetDlgItemTextW(dlg, IDC_PRN_PAPER_INFO, L"");
+        EnableWindow(GetDlgItem(dlg, IDOK), FALSE);
+        return;
+    }
+    // Zuletzt benutzter Drucker, sonst der Standarddrucker. Ist der gemerkte
+    // Drucker inzwischen weg, darf nicht einfach der erste der Liste gewinnen.
+    int sel = -1, def = -1;
+    for (size_t i = 0; i < g_prnList.names.size(); i++) {
+        SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)g_prnList.names[i].c_str());
+        if (!g_prnName.empty() && g_prnList.names[i] == g_prnName) sel = (int)i;
+        if (g_prnList.names[i] == g_prnList.defaultName) def = (int)i;
+    }
+    if (sel < 0) sel = def >= 0 ? def : 0;
+    SetDlgItemTextW(dlg, IDC_PRN_STATUS, L"");
+    EnableWindow(cb, TRUE);
+    EnableWindow(GetDlgItem(dlg, IDOK), TRUE);
+    SendMessageW(cb, CB_SETCURSEL, (WPARAM)sel, 0);
+    g_prnName = g_prnList.names[(size_t)sel];
+    // Liegen die Formate schon zu diesem Drucker vor, gleich eintragen: der
+    // Dialog ist jedes Mal neu, auch wenn die Daten es nicht sind. Die Abfrage
+    // sparen wir uns dann - aber die Liste zu fuellen eben nicht.
+    if (g_prnCapsFor == g_prnName) {
+        // Nur in eine leere Liste schreiben, sonst wuerde eine inzwischen
+        // aufgefrischte Druckerliste die Auswahl des Benutzers umwerfen.
+        if (SendMessageW(GetDlgItem(dlg, IDC_PRN_PAPER), CB_GETCOUNT, 0, 0) <= 0) PrnFillPaper(dlg);
+    }
+    else if (g_prnCapsWant != g_prnName) PrnStartCaps(dlg, g_prnName);
+}
+
+// Alles, was im Dialog steht, in einem Zug - solange er offen ist, sind die
+// Bedienelemente die Wahrheit, nicht die Statics.
+static PrintOptions PrnReadDlg(HWND dlg)
+{
+    PrintOptions o;
+    o.printer = g_prnName;
+    int i = (int)SendDlgItemMessageW(dlg, IDC_PRN_PAPER, CB_GETCURSEL, 0, 0);
+    o.paper = i > 0 ? (WORD)SendDlgItemMessageW(dlg, IDC_PRN_PAPER, CB_GETITEMDATA, (WPARAM)i, 0) : 0;
+    o.scale = IsDlgButtonChecked(dlg, IDC_PRN_ORIG) == BST_CHECKED ? PrintScale::Original
+        : IsDlgButtonChecked(dlg, IDC_PRN_FACTOR) == BST_CHECKED ? PrintScale::Factor : PrintScale::Fit;
+    BOOL ok = FALSE;
+    UINT n = GetDlgItemInt(dlg, IDC_PRN_PERCENT_E, &ok, FALSE);
+    o.percent = (ok && n >= 1 && n <= 1000) ? (int)n : 100;
+    o.orient = IsDlgButtonChecked(dlg, IDC_PRN_PORTRAIT) == BST_CHECKED ? PrintOrient::Portrait
+        : IsDlgButtonChecked(dlg, IDC_PRN_LANDSCAPE) == BST_CHECKED ? PrintOrient::Landscape
+        : PrintOrient::Auto;
+    o.alignH = IsDlgButtonChecked(dlg, IDC_PRN_AL) == BST_CHECKED ? PrintAlignH::Left
+        : IsDlgButtonChecked(dlg, IDC_PRN_AR) == BST_CHECKED ? PrintAlignH::Right : PrintAlignH::Center;
+    o.alignV = IsDlgButtonChecked(dlg, IDC_PRN_AT) == BST_CHECKED ? PrintAlignV::Top
+        : IsDlgButtonChecked(dlg, IDC_PRN_AB) == BST_CHECKED ? PrintAlignV::Bottom : PrintAlignV::Middle;
+    ok = FALSE;
+    n = GetDlgItemInt(dlg, IDC_PRN_COPIES, &ok, FALSE);
+    o.copies = (ok && n >= 1 && n <= 999) ? (int)n : 1;
+    return o;
+}
+
+// Das Prozentfeld gilt nur fuer den festen Faktor.
+static void PrnSyncScale(HWND dlg)
+{
+    BOOL f = IsDlgButtonChecked(dlg, IDC_PRN_FACTOR) == BST_CHECKED;
+    EnableWindow(GetDlgItem(dlg, IDC_PRN_PERCENT_E), f);
+    EnableWindow(GetDlgItem(dlg, IDC_PRN_PERCENT_L), f);
+}
+
+// ------------------------------------------------------- Druckvorschau
+//
+// Wo das Bild auf der Seite landet, rechnet Print_Plan - dieselbe Funktion wie
+// der Druck selbst, nur in 1/100 mm statt in Geraetepunkten (daher 2540 als
+// Aufloesung). Zwei getrennte Rechnungen wuerden mit der Zeit auseinander
+// laufen, und dann zeigt die Vorschau etwas anderes, als hinterher aus dem
+// Drucker kommt.
+//
+// Das Blattmass kommt aus dem gewaehlten Format, also vom Treiber. Der nicht
+// bedruckbare Rand steckt nicht darin; fuer "wo sitzt es" macht das nichts aus.
+static HBITMAP g_prvThumb = nullptr;       // Seite 1, verkleinert
+static HBITMAP g_prvThumbR = nullptr;      // dieselbe, um 90 Grad gedreht
+static int g_prvTW = 0, g_prvTH = 0;       // Masse des verkleinerten Bildes
+static int g_prvImgW = 0, g_prvImgH = 0;   // Masse der echten Seite in Bildpunkten
+static int g_prvPages = 0;
+static int g_prvFor = -1;                  // Seitenmodus, fuer den das alles gilt
+
+static void PrvRelease()
+{
+    if (g_prvThumb) DeleteObject(g_prvThumb);
+    if (g_prvThumbR) DeleteObject(g_prvThumbR);
+    g_prvThumb = g_prvThumbR = nullptr;
+    g_prvTW = g_prvTH = g_prvImgW = g_prvImgH = g_prvPages = 0;
+    g_prvFor = -1;
+}
+
+static HBITMAP PrvShrink(HBITMAP src, int sw, int sh, int& dw, int& dh)
+{
+    const int kMax = 480;                  // mehr braucht die kleine Vorschau nicht
+    double s = std::min(1.0, (double)kMax / std::max(sw, sh));
+    dw = std::max(1, (int)(sw * s + 0.5));
+    dh = std::max(1, (int)(sh * s + 0.5));
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = dw;
+    bi.bmiHeader.biHeight = -dh;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dst = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!dst) return nullptr;
+    HDC sdc = CreateCompatibleDC(nullptr), ddc = CreateCompatibleDC(nullptr);
+    bool ok = false;
+    if (sdc && ddc) {
+        HBITMAP os = (HBITMAP)SelectObject(sdc, src);
+        HBITMAP od = (HBITMAP)SelectObject(ddc, dst);
+        // Hier darf geglaettet werden - das geht auf den Schirm, nicht auf Papier.
+        SetStretchBltMode(ddc, HALFTONE);
+        SetBrushOrgEx(ddc, 0, 0, nullptr);
+        ok = StretchBlt(ddc, 0, 0, dw, dh, sdc, 0, 0, sw, sh, SRCCOPY) != FALSE;
+        SelectObject(ddc, od);
+        SelectObject(sdc, os);
+    }
+    if (sdc) DeleteDC(sdc);
+    if (ddc) DeleteDC(ddc);
+    if (!ok) { DeleteObject(dst); return nullptr; }
+    return dst;
+}
+
+static void PrvBuild(int mode)
+{
+    PrvRelease();
+    g_prvFor = mode;                       // auch wenn es schiefgeht: nicht bei jedem Zeichnen neu
+    Tab* t = CurTab();
+    if (!t) return;
+
+    HBITMAP page = nullptr;
+    if (g_prnOnly >= 0) {
+        if (g_prnOnly < (int)t->snippets.size()) page = Image_RenderSnippet(*t->snippets[g_prnOnly]);
+        g_prvPages = 1;
+    }
+    else if (mode == 1) {
+        std::vector<HBITMAP> pages = Image_BuildPages(*t, true);
+        if (!pages.empty()) { page = pages[0]; pages[0] = nullptr; }
+        for (HBITMAP b : pages) if (b) DeleteObject(b);
+        g_prvPages = page ? 1 : 0;
+    }
+    else {
+        // Nur die erste Seite bauen: alle zu rendern waere fuer eine Vorschau
+        // Verschwendung. Gezaehlt werden sie trotzdem.
+        for (auto& s : t->snippets) {
+            if (!s->visible || s->w <= 0 || s->h <= 0) continue;
+            g_prvPages++;
+            if (!page) page = Image_RenderSnippet(*s);
+        }
+    }
+    if (!page) return;
+
+    BITMAP bm{};
+    if (GetObjectW(page, sizeof(bm), &bm) == sizeof(bm) && bm.bmWidth > 0 && bm.bmHeight > 0) {
+        g_prvImgW = bm.bmWidth;
+        g_prvImgH = bm.bmHeight;
+        // Gleich verkleinern und das grosse Bild wieder freigeben: eine
+        // Gesamtseite kann sehr hoch werden, und bei jedem Neuzeichnen daran zu
+        // skalieren waere unnoetig teuer.
+        g_prvThumb = PrvShrink(page, bm.bmWidth, bm.bmHeight, g_prvTW, g_prvTH);
+        if (g_prvThumb) g_prvThumbR = Image_Rotate90(g_prvThumb, g_prvTW, g_prvTH, true);
+    }
+    DeleteObject(page);
+}
+
+// Blattmass des gewaehlten Formats in 1/100 mm. Ohne bekanntes Format bleibt
+// nur eine Annahme - A4 -, und die sagt die Vorschau dann auch.
+static void PrvPageSize(const PrintOptions& o, int& pw, int& ph, bool& guessed)
+{
+    WORD id = o.paper ? o.paper : g_prnCaps.defPaper;
+    pw = ph = 0;
+    if (id) for (const PaperForm& f : g_prnCaps.forms)
+        if (f.id == id) { pw = f.tenthMmW * 10; ph = f.tenthMmH * 10; break; }
+    guessed = pw <= 0 || ph <= 0;
+    if (guessed) { pw = 21000; ph = 29700; }
+    // Bei fest gewaehlter Ausrichtung dreht der Treiber die Seite, nicht wir.
+    if (o.orient == PrintOrient::Landscape && pw < ph) std::swap(pw, ph);
+    else if (o.orient == PrintOrient::Portrait && ph < pw) std::swap(pw, ph);
+}
+
+static void PrvDraw(HWND dlg, const DRAWITEMSTRUCT* di)
+{
+    HDC dc = di->hDC;
+    RECT rc = di->rcItem;
+    FillRect(dc, &rc, GetSysColorBrush(COLOR_3DFACE));
+
+    int mode = g_prnOnly >= 0 ? 0 : (IsDlgButtonChecked(dlg, IDC_PRN_ONE) == BST_CHECKED ? 1 : 0);
+    if (g_prvFor != mode) PrvBuild(mode);
+
+    HFONT font = (HFONT)SendMessageW(dlg, WM_GETFONT, 0, 0);
+    HFONT oldFont = font ? (HFONT)SelectObject(dc, font) : nullptr;
+    SetBkMode(dc, TRANSPARENT);
+    TEXTMETRICW tm{};
+    GetTextMetricsW(dc, &tm);
+    const int lh = tm.tmHeight + 2;
+
+    // Unten zwei Zeilen fuer Mass und Hinweis, der Rest ist das Blatt.
+    RECT l1 = rc, l2 = rc, area = rc;
+    l2.top = rc.bottom - lh;
+    l1.top = l2.top - lh;
+    l1.bottom = l2.top;
+    area.bottom = l1.top - 2;
+
+    // Der Dialog traegt die Systemfarben, nicht unser Thema - die Warnfarbe
+    // richtet sich also nach dem, was wirklich hinter ihr liegt.
+    COLORREF face = GetSysColor(COLOR_3DFACE);
+    int lum = (GetRValue(face) * 299 + GetGValue(face) * 587 + GetBValue(face) * 114) / 1000;
+    COLORREF warn = lum < 128 ? RGB(255, 130, 130) : RGB(176, 32, 32);
+
+    if (!g_prvThumb || g_prvImgW <= 0 || g_prvImgH <= 0) {
+        SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
+        DrawTextW(dc, TR(S_PRINT_PRV_NONE), -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (oldFont) SelectObject(dc, oldFont);
+        return;
+    }
+
+    PrintOptions o = PrnReadDlg(dlg);
+    int pw = 0, ph = 0;
+    bool guessed = false;
+    PrvPageSize(o, pw, ph, guessed);
+    PrintPlacement pl = Print_Plan(g_prvImgW, g_prvImgH, pw, ph, 2540, 2540, o);
+    if (pl.rotate && !g_prvThumbR) {
+        // Das gedrehte Vorschaubild fehlt (kein Speicher). Dann lieber die
+        // ungedrehte Platzierung zeigen als eine leere Seite - genauso faellt
+        // auch der Druck zurueck, wenn ihm das Drehen misslingt.
+        PrintOptions up = o;
+        up.orient = PrintOrient::Portrait;
+        pl = Print_Plan(g_prvImgW, g_prvImgH, pw, ph, 2540, 2540, up);
+    }
+    if (pl.w <= 0 || pl.h <= 0) { if (oldFont) SelectObject(dc, oldFont); return; }
+
+    // Das Blatt moeglichst gross in den freien Platz legen.
+    double f = std::min((double)(area.right - area.left - 4) / pw,
+                        (double)(area.bottom - area.top - 4) / ph);
+    if (f <= 0.0) { if (oldFont) SelectObject(dc, oldFont); return; }
+    int sw = std::max(4, (int)(pw * f + 0.5)), sh = std::max(4, (int)(ph * f + 0.5));
+    RECT pr = { 0, 0, sw, sh };
+    OffsetRect(&pr, area.left + ((area.right - area.left) - sw) / 2,
+                    area.top + ((area.bottom - area.top) - sh) / 2);
+    FillRect(dc, &pr, GetSysColorBrush(COLOR_WINDOW));
+
+    HBITMAP src = pl.rotate ? g_prvThumbR : g_prvThumb;
+    int srcW = pl.rotate ? g_prvTH : g_prvTW;
+    int srcH = pl.rotate ? g_prvTW : g_prvTH;
+    // Auf das Blatt beschneiden: was daneben liegt, bringt der Drucker auch
+    // nicht aufs Papier.
+    HRGN clip = CreateRectRgn(pr.left, pr.top, pr.right, pr.bottom);
+    if (clip) SelectClipRgn(dc, clip);
+    if (src) {
+        HDC mdc = CreateCompatibleDC(dc);
+        if (mdc) {
+            HBITMAP ob = (HBITMAP)SelectObject(mdc, src);
+            SetStretchBltMode(dc, HALFTONE);
+            SetBrushOrgEx(dc, 0, 0, nullptr);
+            StretchBlt(dc, pr.left + (int)(pl.x * f + 0.5), pr.top + (int)(pl.y * f + 0.5),
+                std::max(1, (int)(pl.w * f + 0.5)), std::max(1, (int)(pl.h * f + 0.5)),
+                mdc, 0, 0, srcW, srcH, SRCCOPY);
+            SelectObject(mdc, ob);
+            DeleteDC(mdc);
+        }
+    }
+    if (clip) { SelectClipRgn(dc, nullptr); DeleteObject(clip); }
+
+    HBRUSH fr = CreateSolidBrush(pl.clipped ? warn : GetSysColor(COLOR_3DSHADOW));
+    if (fr) { FrameRect(dc, &pr, fr); DeleteObject(fr); }
+
+    wchar_t b[192];
+    swprintf_s(b, L"%s · %d %%", MmPairText(pl.w / 100.0, pl.h / 100.0).c_str(),
+        (int)(pl.factor * 100.0 + 0.5));
+    SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
+    DrawTextW(dc, b, -1, &l1, DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    std::wstring note;
+    if (pl.clipped) { note = TR(S_PRINT_PRV_CLIP); SetTextColor(dc, warn); }
+    else {
+        SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
+        if (guessed) note = TR(S_PRINT_PRV_NOPAGE);
+        else if (g_prvPages > 1) note = TRF(S_PRINT_PRV_PAGE_FMT, g_prvPages);
+    }
+    if (!note.empty())
+        DrawTextW(dc, note.c_str(), -1, &l2, DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    if (oldFont) SelectObject(dc, oldFont);
+}
+
+static void PrvRefresh(HWND dlg)
+{
+    HWND p = GetDlgItem(dlg, IDC_PRN_PREVIEW);
+    if (p) InvalidateRect(p, nullptr, TRUE);
+}
+
+static INT_PTR CALLBACK PrintDlgProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_INITDIALOG: {
+        g_prnDlg = dlg;
+        // Die Ausschnitte koennen sich seit dem letzten Mal geaendert haben.
+        PrvRelease();
+        CheckRadioButton(dlg, IDC_PRN_PER, IDC_PRN_ONE, g_prnPages == 1 ? IDC_PRN_ONE : IDC_PRN_PER);
+        CheckRadioButton(dlg, IDC_PRN_FIT, IDC_PRN_FACTOR,
+            g_prnScale == 1 ? IDC_PRN_ORIG : g_prnScale == 2 ? IDC_PRN_FACTOR : IDC_PRN_FIT);
+        SetDlgItemInt(dlg, IDC_PRN_PERCENT_E, (UINT)g_prnPercent, FALSE);
+        PrnSyncScale(dlg);
+        CheckRadioButton(dlg, IDC_PRN_AUTO, IDC_PRN_LANDSCAPE,
+            g_prnOrient == 1 ? IDC_PRN_PORTRAIT : g_prnOrient == 2 ? IDC_PRN_LANDSCAPE : IDC_PRN_AUTO);
+        CheckRadioButton(dlg, IDC_PRN_AL, IDC_PRN_AR,
+            g_prnAlignH == 0 ? IDC_PRN_AL : g_prnAlignH == 2 ? IDC_PRN_AR : IDC_PRN_AC);
+        CheckRadioButton(dlg, IDC_PRN_AT, IDC_PRN_AB,
+            g_prnAlignV == 0 ? IDC_PRN_AT : g_prnAlignV == 2 ? IDC_PRN_AB : IDC_PRN_AM);
+        SetDlgItemInt(dlg, IDC_PRN_COPIES, (UINT)g_prnCopies, FALSE);
+        if (g_prnOnly >= 0) {
+            // Ein einzelner Ausschnitt ist immer genau eine Seite.
+            for (int id : { IDC_PRN_GRP_PAGES, IDC_PRN_PER, IDC_PRN_ONE }) EnableWindow(GetDlgItem(dlg, id), FALSE);
+            CheckRadioButton(dlg, IDC_PRN_PER, IDC_PRN_ONE, IDC_PRN_PER);
+        }
+        EnableWindow(GetDlgItem(dlg, IDC_PRN_PRINTER), FALSE);
+        EnableWindow(GetDlgItem(dlg, IDC_PRN_PAPER), FALSE);
+        EnableWindow(GetDlgItem(dlg, IDOK), FALSE);
+        SetDlgItemTextW(dlg, IDC_PRN_STATUS, TR(S_PRINT_SEARCHING));
+        {
+            BOOL dark = g_dark ? TRUE : FALSE;
+            DwmSetWindowAttribute(dlg, 20, &dark, sizeof(dark));
+        }
+        // Eine Liste von vorhin sofort anzeigen, damit der Dialog gleich
+        // bedienbar ist - und trotzdem neu abfragen, falls inzwischen ein
+        // Drucker dazugekommen ist.
+        g_prnCapsWant.clear();
+        if (g_prnListed) PrnFillPrinters(dlg);
+        Print_QueryPrinters(g_hwnd, WM_PRN_LIST, 0);
+        return TRUE;
+    }
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDC_PRN_PRINTER && HIWORD(wp) == CBN_SELCHANGE) {
+            int i = (int)SendDlgItemMessageW(dlg, IDC_PRN_PRINTER, CB_GETCURSEL, 0, 0);
+            if (i >= 0 && i < (int)g_prnList.names.size()) {
+                g_prnName = g_prnList.names[(size_t)i];
+                g_prnPaper = 0;                       // Format gilt nur fuer den alten Drucker
+                PrnStartCaps(dlg, g_prnName);
+            }
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDC_PRN_PAPER && HIWORD(wp) == CBN_SELCHANGE) {
+            int i = (int)SendDlgItemMessageW(dlg, IDC_PRN_PAPER, CB_GETCURSEL, 0, 0);
+            WORD id = i > 0 ? (WORD)SendDlgItemMessageW(dlg, IDC_PRN_PAPER, CB_GETITEMDATA, (WPARAM)i, 0) : 0;
+            std::wstring info;
+            for (auto& f : g_prnCaps.forms) if (f.id == id && id) { info = PaperSizeText(f); break; }
+            SetDlgItemTextW(dlg, IDC_PRN_PAPER_INFO, info.c_str());
+            PrvRefresh(dlg);
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDOK) {
+            if (g_prnName.empty()) return TRUE;
+            PrintOptions o = PrnReadDlg(dlg);
+            g_prnPaper = (int)o.paper;
+            g_prnPages = IsDlgButtonChecked(dlg, IDC_PRN_ONE) == BST_CHECKED ? 1 : 0;
+            g_prnScale = o.scale == PrintScale::Original ? 1 : o.scale == PrintScale::Factor ? 2 : 0;
+            g_prnPercent = o.percent;
+            g_prnOrient = o.orient == PrintOrient::Portrait ? 1
+                : o.orient == PrintOrient::Landscape ? 2 : 0;
+            g_prnAlignH = o.alignH == PrintAlignH::Left ? 0 : o.alignH == PrintAlignH::Right ? 2 : 1;
+            g_prnAlignV = o.alignV == PrintAlignV::Top ? 0 : o.alignV == PrintAlignV::Bottom ? 2 : 1;
+            g_prnCopies = o.copies;
+            g_prnDlg = nullptr;
+            EndDialog(dlg, 1);
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDCANCEL) { g_prnDlg = nullptr; EndDialog(dlg, 0); return TRUE; }
+        // Alles, was die Vorschau verändert: neu zeichnen. Der Seitenmodus
+        // wechselt dabei auch das Bild, das besorgt PrvDraw selbst.
+        switch (LOWORD(wp)) {
+        case IDC_PRN_PER: case IDC_PRN_ONE:
+        case IDC_PRN_FIT: case IDC_PRN_ORIG: case IDC_PRN_FACTOR:
+        case IDC_PRN_AUTO: case IDC_PRN_PORTRAIT: case IDC_PRN_LANDSCAPE:
+        case IDC_PRN_AL: case IDC_PRN_AC: case IDC_PRN_AR:
+        case IDC_PRN_AT: case IDC_PRN_AM: case IDC_PRN_AB:
+            if (HIWORD(wp) == BN_CLICKED) { PrnSyncScale(dlg); PrvRefresh(dlg); return TRUE; }
+            break;
+        case IDC_PRN_PERCENT_E:
+            if (HIWORD(wp) == EN_CHANGE) { PrvRefresh(dlg); return TRUE; }
+            break;
+        default: break;
+        }
+        break;
+    case WM_DRAWITEM:
+        if (wp == IDC_PRN_PREVIEW && lp) {
+            PrvDraw(dlg, (const DRAWITEMSTRUCT*)lp);
+            return TRUE;
+        }
+        break;
+    case WM_DESTROY: PrvRelease(); break;
+    case WM_CLOSE: g_prnDlg = nullptr; EndDialog(dlg, 0); return TRUE;
+    }
+    return FALSE;
+}
+
+static bool ShowPrintDialog(const std::wstring& what)
+{
+    const short W = 440, H = 318;
+    const short BW = 66;
+    const short RX = 266, RW = 167;                  // rechte Spalte: Vorschau und Platzierung
+    std::vector<WORD> v;
+    DWORD style = DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+    v.push_back(LOWORD(style)); v.push_back(HIWORD(style));
+    v.push_back(0); v.push_back(0);
+    v.push_back(32);                                 // Anzahl Elemente
+    v.push_back(0); v.push_back(0); v.push_back(W); v.push_back(H);
+    v.push_back(0); v.push_back(0);
+    // Der Titel sagt, was gedruckt wird - ein Ausschnitt oder der ganze Tab.
+    std::wstring title = TR(S_PRINT_TITLE);
+    if (!what.empty()) title += L" – " + what;
+    DlgStr(v, title.c_str());
+    v.push_back(9); DlgStr(v, L"Segoe UI");
+
+    const DWORD kGroup = WS_CHILD | WS_VISIBLE | BS_GROUPBOX;
+    const DWORD kRadio = WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON;
+    const DWORD kStatic = WS_CHILD | WS_VISIBLE | SS_LEFT;
+    const DWORD kCombo = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS;
+
+    DlgItem(v, kStatic, 7, 7, W - 14, 9, IDC_PRN_PRINTER_L, 0x82, TR(S_PRINT_PRINTER));
+    DlgItem(v, kCombo, 7, 18, W - 14, 120, IDC_PRN_PRINTER, 0x85, L"");
+    DlgItem(v, kStatic, 7, 36, W - 14, 9, IDC_PRN_STATUS, 0x82, L"");
+
+    DlgItem(v, kStatic, 7, 49, W - 14, 9, IDC_PRN_PAPER_L, 0x82, TR(S_PRINT_PAPER));
+    DlgItem(v, kCombo, 7, 60, W - 14, 120, IDC_PRN_PAPER, 0x85, L"");
+    DlgItem(v, kStatic, 7, 78, W - 14, 9, IDC_PRN_PAPER_INFO, 0x82, L"");
+
+    // Eine Radiogruppe reicht vom Element mit WS_GROUP bis zum naechsten.
+    DlgItem(v, kGroup | WS_GROUP, 7, 92, 251, 45, IDC_PRN_GRP_PAGES, 0x80, TR(S_PDF_PAGES));
+    DlgItem(v, kRadio | WS_GROUP, 14, 105, 237, 11, IDC_PRN_PER, 0x80, TR(S_PDF_PER_SNIP));
+    DlgItem(v, kRadio, 14, 119, 237, 11, IDC_PRN_ONE, 0x80, TR(S_PDF_SINGLE));
+
+    DlgItem(v, kGroup | WS_GROUP, 7, 143, 251, 62, IDC_PRN_GRP_SCALE, 0x80, TR(S_PRINT_SCALE));
+    DlgItem(v, kRadio | WS_GROUP, 14, 156, 237, 11, IDC_PRN_FIT, 0x80, TR(S_PRINT_FIT));
+    DlgItem(v, kRadio, 14, 170, 237, 11, IDC_PRN_ORIG, 0x80, TR(S_PRINT_ORIG));
+    DlgItem(v, kRadio, 14, 184, 86, 11, IDC_PRN_FACTOR, 0x80, TR(S_PRINT_FACTOR));
+    DlgItem(v, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | WS_BORDER | ES_NUMBER | ES_RIGHT,
+        104, 182, 34, 13, IDC_PRN_PERCENT_E, 0x81, L"");
+    DlgItem(v, kStatic, 142, 184, 14, 9, IDC_PRN_PERCENT_L, 0x82, TR(S_PRINT_PERCENT));
+
+    DlgItem(v, kGroup | WS_GROUP, 7, 211, 251, 59, IDC_PRN_GRP_ORIENT, 0x80, TR(S_PRINT_ORIENT));
+    DlgItem(v, kRadio | WS_GROUP, 14, 224, 237, 11, IDC_PRN_AUTO, 0x80, TR(S_PRINT_AUTO));
+    DlgItem(v, kRadio, 14, 238, 237, 11, IDC_PRN_PORTRAIT, 0x80, TR(S_PRINT_PORTRAIT));
+    DlgItem(v, kRadio, 14, 252, 237, 11, IDC_PRN_LANDSCAPE, 0x80, TR(S_PRINT_LANDSCAPE));
+
+    DlgItem(v, kStatic | WS_GROUP, 7, 278, 60, 9, IDC_PRN_COPIES_L, 0x82, TR(S_PRINT_COPIES));
+    DlgItem(v, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_NUMBER | ES_RIGHT,
+        70, 276, 34, 13, IDC_PRN_COPIES, 0x81, L"");
+
+    // Rechte Spalte: die Vorschau zeichnen wir selbst, darum SS_OWNERDRAW.
+    DlgItem(v, kStatic | WS_GROUP, RX, 92, RW, 9, IDC_PRN_PREVIEW_L, 0x82, TR(S_PRINT_PREVIEW));
+    DlgItem(v, WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, RX, 103, RW, 130, IDC_PRN_PREVIEW, 0x82, L"");
+
+    DlgItem(v, kGroup | WS_GROUP, RX, 239, RW, 50, IDC_PRN_GRP_PLACE, 0x80, TR(S_PRINT_PLACE));
+    DlgItem(v, kRadio | WS_GROUP, RX + 7, 252, 52, 11, IDC_PRN_AL, 0x80, TR(S_PRINT_AL));
+    DlgItem(v, kRadio, RX + 59, 252, 52, 11, IDC_PRN_AC, 0x80, TR(S_PRINT_AC));
+    DlgItem(v, kRadio, RX + 111, 252, 52, 11, IDC_PRN_AR, 0x80, TR(S_PRINT_AR));
+    DlgItem(v, kRadio | WS_GROUP, RX + 7, 270, 52, 11, IDC_PRN_AT, 0x80, TR(S_PRINT_AT));
+    DlgItem(v, kRadio, RX + 59, 270, 52, 11, IDC_PRN_AM, 0x80, TR(S_PRINT_AM));
+    DlgItem(v, kRadio, RX + 111, 270, 52, 11, IDC_PRN_AB, 0x80, TR(S_PRINT_AB));
+
+    DlgItem(v, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+        W - 7 - BW - 4 - BW, H - 22, BW, 14, IDOK, 0x80, TR(S_PRINT_BTN));
+    DlgItem(v, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        W - 7 - BW, H - 22, BW, 14, IDCANCEL, 0x80, TR(S_CANCEL));
+
+    ModalScope modal;
+    INT_PTR r = DialogBoxIndirectParamW(g_hInst, (LPCDLGTEMPLATEW)v.data(), g_hwnd, PrintDlgProc, 0);
+    g_prnDlg = nullptr;
+    return r == 1;
+}
+
+// idx < 0 = ganzer Tab, sonst nur dieser Ausschnitt.
+static void DoPrint(int idx)
+{
+    Tab* t = CurTab();
+    if (!t) return;
+    if (g_printBusy) { Flash(TR(S_PRINT_BUSY)); return; }
+    if (idx < 0 && Image_ComputeLayout(*t, false).items.empty()) { Flash(TR(S_NO_VISIBLE_SAVE)); return; }
+    if (idx >= 0) {
+        if (idx >= (int)t->snippets.size()) return;
+        if (!t->snippets[idx]->bmp) { Flash(TRF(S_FILE_MISSING_FMT, t->snippets[idx]->file.c_str())); return; }
+    }
+
+    g_prnOnly = idx;
+    g_prnName = g_app.def.printer;
+    g_prnPaper = g_app.def.printPaper;
+    g_prnPages = g_app.def.printPages;
+    g_prnScale = g_app.def.printScale;
+    g_prnPercent = g_app.def.printPercent;
+    g_prnOrient = g_app.def.printOrient;
+    g_prnAlignH = g_app.def.printAlignH;
+    g_prnAlignV = g_app.def.printAlignV;
+    g_prnCopies = g_app.def.printCopies;
+
+    std::wstring what = idx >= 0 ? TRF(S_PRINT_WHAT_SNIP_FMT, idx + 1)
+                                 : TRF(S_PRINT_WHAT_TAB_FMT, t->VisibleCount(), t->title.c_str());
+    if (!ShowPrintDialog(what)) return;
+    if (g_prnName.empty()) return;
+
+    // Auswahl ist die Vorgabe fuer das naechste Mal.
+    if (g_prnName != g_app.def.printer || g_prnPaper != g_app.def.printPaper ||
+        g_prnPages != g_app.def.printPages || g_prnScale != g_app.def.printScale ||
+        g_prnPercent != g_app.def.printPercent || g_prnOrient != g_app.def.printOrient ||
+        g_prnAlignH != g_app.def.printAlignH || g_prnAlignV != g_app.def.printAlignV ||
+        g_prnCopies != g_app.def.printCopies) {
+        g_app.def.printer = g_prnName;
+        g_app.def.printPaper = g_prnPaper;
+        g_app.def.printPages = g_prnPages;
+        g_app.def.printScale = g_prnScale;
+        g_app.def.printPercent = g_prnPercent;
+        g_app.def.printOrient = g_prnOrient;
+        g_app.def.printAlignH = g_prnAlignH;
+        g_app.def.printAlignV = g_prnAlignV;
+        g_app.def.printCopies = g_prnCopies;
+        Model_SaveGlobal();
+    }
+
+    std::vector<HBITMAP> pages;
+    if (idx >= 0) {
+        HBITMAP b = Image_RenderSnippet(*t->snippets[idx]);
+        if (!b) { Flash(TRF(S_FILE_MISSING_FMT, t->snippets[idx]->file.c_str())); return; }
+        pages.push_back(b);
+    }
+    else {
+        pages = Image_BuildPages(*t, g_prnPages == 1);
+        if (pages.empty()) { Flash(TR(S_COMPOSITE_TOO_BIG)); return; }
+    }
+
+    PrintOptions o;
+    o.printer = g_prnName;
+    o.paper = (WORD)g_prnPaper;
+    o.scale = g_prnScale == 1 ? PrintScale::Original
+        : g_prnScale == 2 ? PrintScale::Factor : PrintScale::Fit;
+    o.percent = g_prnPercent;
+    o.orient = g_prnOrient == 1 ? PrintOrient::Portrait
+        : g_prnOrient == 2 ? PrintOrient::Landscape : PrintOrient::Auto;
+    o.alignH = g_prnAlignH == 0 ? PrintAlignH::Left
+        : g_prnAlignH == 2 ? PrintAlignH::Right : PrintAlignH::Center;
+    o.alignV = g_prnAlignV == 0 ? PrintAlignV::Top
+        : g_prnAlignV == 2 ? PrintAlignV::Bottom : PrintAlignV::Middle;
+    o.copies = g_prnCopies;
+    o.docName = L"MultiSnip – " + t->title;
+
+    g_printBusy = true;
+    Flash(TR(S_PRINT_SENDING));
+    Print_Start(std::move(pages), o, g_hwnd, WM_PRN_DONE, 0);
+}
+
+// Menue mit den selteneren Befehlen eines Ausschnitts
+static void ShowSnippetMenu(int idx, const RECT& anchor)
+{
+    Tab* t = CurTab();
+    if (!t || idx < 0 || idx >= (int)t->snippets.size()) return;
+    enum { ID_ROTL = 1, ID_ROTR, ID_DUP, ID_PRINT };
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, ID_ROTL, TR(S_ROT_L));
+    AppendMenuW(m, MF_STRING, ID_ROTR, TR(S_ROT_R));
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, ID_DUP, TR(S_DUPLICATE));
+    AppendMenuW(m, MF_STRING, ID_PRINT, TR(S_PRINT));
+    POINT p{ anchor.left, anchor.bottom + S(2) };
+    ClientToScreen(g_hwnd, &p);
+    int cmd;
+    { ModalScope modal; cmd = TrackPopupMenu(m, TPM_LEFTBUTTON | TPM_TOPALIGN | TPM_LEFTALIGN | TPM_RETURNCMD,
+        p.x, p.y, 0, g_hwnd, NULL); }
+    DestroyMenu(m);
+    switch (cmd) {
+    case ID_ROTL:  RotateSnippet(idx, false); break;
+    case ID_ROTR:  RotateSnippet(idx, true); break;
+    case ID_DUP:   DuplicateSnippet(idx); break;
+    case ID_PRINT: DoPrint(idx); break;
+    default: break;
+    }
+}
+
+static void OnPrinterList(WPARAM tag, LPARAM lp)
+{
+    std::unique_ptr<PrinterList> L((PrinterList*)lp);
+    if (!L) return;
+    (void)tag;                       // die Liste ist nie veraltet, sie gilt fuer jeden Dialog
+    g_prnList = std::move(*L);
+    g_prnListed = true;
+    if (g_prnDlg) PrnFillPrinters(g_prnDlg);
+}
+
+static void OnPrinterCaps(WPARAM tag, LPARAM lp)
+{
+    std::unique_ptr<PrinterCaps> c((PrinterCaps*)lp);
+    if (!c) return;
+    // Antwort zu einem inzwischen anderen Drucker: verwerfen.
+    if ((unsigned)tag != g_prnGen || !g_prnDlg) return;
+    g_prnCaps = std::move(*c);
+    g_prnCapsFor = g_prnCaps.printer;
+    g_prnCapsWant.clear();
+    PrnFillPaper(g_prnDlg);
+}
+
+static void OnPrintDone(LPARAM lp)
+{
+    std::unique_ptr<PrintResult> r((PrintResult*)lp);
+    g_printBusy = false;
+    if (!r) return;
+    if (r->ok) Flash(TRF(S_PRINT_SENT_FMT, r->pages, r->printer.c_str()));
+    else Flash(TRF(S_PRINT_FAILED_FMT, r->printer.c_str(), (unsigned)r->err));
+}
+
 static void StartRename(int idx)
 {
     if (idx < 0 || idx >= (int)g_app.tabs.size()) return;
@@ -2962,6 +3756,7 @@ static void SettingToggle(int id)
 {
     switch (id) {
     case SET_CURSOR: g_app.def.captureCursor = !g_app.def.captureCursor; break;
+    case SET_TRAY:   g_app.def.closeToTray = !g_app.def.closeToTray; break;
     case SET_DASH:
         g_app.def.dashboard = !g_app.def.dashboard;
         if (!g_app.def.dashboard && g_active == -1) {
@@ -3086,6 +3881,7 @@ static void Activate(const Zone& zc, POINT p, bool kb)
     case HK::Copy:     DoCopy(); break;
     case HK::Save:     DoSave(); break;
     case HK::Pdf:      DoExportPdf(); break;
+    case HK::Print:    DoPrint(-1); break;
     case HK::Rename:   StartRename(g_active); break;
     case HK::Settings: g_page = Page::Settings; Redraw(); break;
     case HK::ZoomOut:  SetZoom(g_zoom / 1.25); break;
@@ -3101,6 +3897,9 @@ static void Activate(const Zone& zc, POINT p, bool kb)
     case HK::SEdit:    OpenEditor(z->a); break;
     case HK::SCopy:    DoCopySnippet(z->a); break;
     case HK::SOcr:     StartOcr(z->a); break;
+    case HK::SRotL:    RotateSnippet(z->a, false); break;
+    case HK::SRotR:    RotateSnippet(z->a, true); break;
+    case HK::SMore:    ShowSnippetMenu(z->a, z->r); break;
     case HK::SBody:
         if (kb) { OpenEditor(z->a); break; }
         g_mouseDown = true; g_pressSnip = z->a; g_pressPt = p; g_dragging = false; g_dropIdx = -1;
@@ -3238,7 +4037,7 @@ static bool Focusable(const Zone& z)
     default: return RW(z.r) > 0 && RH(z.r) > 0;
     }
 }
-static bool IsCardZone(HK k) { return k == HK::SChk || k == HK::SDel || k == HK::SRep || k == HK::SEdit || k == HK::SCopy || k == HK::SOcr || k == HK::SBody; }
+static bool IsCardZone(HK k) { return k == HK::SChk || k == HK::SDel || k == HK::SRep || k == HK::SEdit || k == HK::SCopy || k == HK::SOcr || k == HK::SRotL || k == HK::SRotR || k == HK::SMore || k == HK::SBody; }
 
 // Zeile i des Stapels in den sichtbaren Bereich scrollen (nutzt die Zeilen der letzten Zeichnung).
 static void EnsureRowVisible(int i)
@@ -3532,6 +4331,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         else if (wp == IDT_FLASH) { KillTimer(h, IDT_FLASH); g_flash.clear(); Redraw(); }
         return 0;
     case WM_OCR_RESULT: OnOcrResult(wp, lp); return 0;
+    case WM_PRN_LIST:   OnPrinterList(wp, lp); return 0;
+    case WM_PRN_CAPS:   OnPrinterCaps(wp, lp); return 0;
+    case WM_PRN_DONE:   OnPrintDone(lp); return 0;
     case WM_TRAYICON:
         switch (LOWORD(lp)) {
         case WM_RBUTTONUP: case WM_CONTEXTMENU: ShowTrayMenu(); break;
@@ -3556,8 +4358,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_CLOSE:
-        // Nur verstecken; die App lebt im Tray weiter.
         if (g_editTab >= 0) CommitRename(true);
+        // Vorgabe: nur verstecken, die App lebt im Tray weiter. Wer das
+        // abgeschaltet hat, erwartet vom Kreuz, dass es das Programm beendet.
+        if (!g_app.def.closeToTray) { ExitApp(); return 0; }
         SaveWindowState();
         Model_SaveGlobal();
         for (auto& t : g_app.tabs) Model_SaveTab(*t);

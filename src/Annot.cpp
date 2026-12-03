@@ -134,6 +134,23 @@ void Annot_RenderShape(HDC dc, const Shape& sh, int imgW, int imgH, double zoom,
     DrawShape(g, sh);
 }
 
+void Annot_Rotate90(std::vector<Layer>& layers, int w, int h, bool cw)
+{
+    // Stetige Koordinaten ueber dem Bild [0,w] x [0,h]: im Uhrzeigersinn geht
+    // (x,y) nach (h-y, x), dagegen nach (y, w-x). Rechteck und Ellipse
+    // normalisieren ihre beiden Punkte beim Zeichnen selbst, darum muss hier
+    // nichts sortiert werden. Text bleibt waagerecht, nur sein Anker dreht mit.
+    for (Layer& l : layers) {
+        for (Shape& s : l.shapes) {
+            for (AnnPoint& p : s.pts) {
+                float x = p.x, y = p.y;
+                if (cw) { p.x = (float)h - y; p.y = x; }
+                else { p.x = y; p.y = (float)w - x; }
+            }
+        }
+    }
+}
+
 RECT Annot_Bounds(const Shape& sh)
 {
     RECT r{ 0, 0, 0, 0 };

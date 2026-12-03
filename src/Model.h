@@ -71,10 +71,20 @@ struct Defaults {
     int pdfPages = 0;           // PDF-Export: 0 = ein Ausschnitt pro Seite, 1 = alles auf eine Seite
     int pdfPaper = 0;           // PDF-Export: 0 = A4 eingepasst, 1 = Seite in Bildgroesse
     int pdfA = 0;               // PDF-Export: 1 = als PDF/A-1b auszeichnen
+    std::wstring printer;       // zuletzt gewaehlter Drucker ("" = Standarddrucker)
+    int printPaper = 0;         // DMPAPER_*; 0 = Vorgabe des Treibers
+    int printPages = 0;         // 0 = ein Ausschnitt pro Seite, 1 = alles auf eine Seite
+    int printScale = 0;         // 0 = einpassen, 1 = Originalgroesse, 2 = fester Faktor
+    int printPercent = 100;     // Faktor in Prozent, nur bei printScale 2
+    int printOrient = 0;        // 0 = automatisch (Bild drehen), 1 = hoch, 2 = quer
+    int printAlignH = 1;        // 0 = links, 1 = mitte, 2 = rechts
+    int printAlignV = 1;        // 0 = oben, 1 = mitte, 2 = unten
+    int printCopies = 1;
     bool captureCursor = false;
     UINT hotMod = MOD_CONTROL;  // Strg+Druck: kollidiert nicht mit "Speichern unter" (Strg+Umschalt+S)
     UINT hotVk = VK_SNAPSHOT;
     bool dashboard = true;
+    bool closeToTray = true;    // false = das Schliessen-Kreuz beendet das Programm
     bool noAskDelete = false;
     int language = 0;           // 0 = automatisch, 1 = Deutsch, 2 = Englisch, 3 = Spanisch
     int theme = 0;              // 0 = Windows-Einstellung, 1 = hell, 2 = dunkel
@@ -110,6 +120,10 @@ bool Model_SaveSnippetPng(const Tab& t, const Snippet& s);
 bool Model_SaveAnnot(const Tab& t, const Snippet& s);    // Ebenen atomar speichern (loescht Datei, wenn leer)
 void Model_LoadAnnot(const Tab& t, Snippet& s);
 void Model_DeleteSnippet(Tab& t, size_t idx);
+// Dreht Bild, Zuschnitt und Ebenen um 90 Grad und schreibt das PNG neu.
+bool Model_RotateSnippet(Tab& t, size_t idx, bool cw);
+// Legt eine Kopie hinter dem Original an; gibt deren Index zurueck (-1 bei Fehler).
+int  Model_DuplicateSnippet(Tab& t, size_t idx);
 std::wstring Model_NewSnippetFile(const Tab& t);
 std::wstring NewGuid();
 void ShowSaveError(const std::wstring& what, DWORD err);
